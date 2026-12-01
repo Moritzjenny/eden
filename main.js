@@ -132,7 +132,7 @@ const autoPathX = z => {
   for (const g of ROW_GAPS) x = lerp(x, g.x, 1 - smooth(70, 300, Math.abs(z - g.z)));
   return x;
 };
-const FARMS = [[TX + 260, TZ - 100], [TX - 520, TZ], [TX + 120, TZ + 560], [TX - 380, TZ + 610], [TX + 560, TZ + 470]];
+const FARMS = [[TX + 260, TZ - 100], [TX - 520, TZ], [TX + 120, TZ + 380], [TX - 380, TZ + 340], [TX + 560, TZ + 300]];
 const SLOPE_FARMS = [[HX + 260, HZ + 300], [HX - 330, HZ + 200], [meander(1750) + 150, 1750], [meander(700) - 380, 700]];
 const CASTLE = { x: meander(880) - 650, z: 880 };
 const ARCH = { x: meander(450) - 170, z: 450 };
@@ -148,12 +148,12 @@ const SERP = [[VX, VZ]];
 const BX = riverX(BRIDGE_Z);
 const ROADS = [
   SERP,
-  [[VX, VZ], [TX + 260, 3380]],
-  [[VX, VZ], [TX - 520, 3480]],
-  [[VX, VZ], [TX + 120, 4060]],
-  [[VX, VZ], [TX - 380, 4110]],
-  [[TX + 260, 3380], [TX + 560, 3960]],
-  [[HX, HZ], [HX + 260, HZ + 380], [BX - 75, BRIDGE_Z], [BX + 75, BRIDGE_Z], [BX + 230, BRIDGE_Z + 90]],
+  [[VX, VZ], FARMS[0]],
+  [[VX, VZ], FARMS[1]],
+  [[VX, VZ], FARMS[2]],
+  [[VX, VZ], FARMS[3]],
+  [FARMS[0], FARMS[4]],
+  [[HX, HZ], [HX + 260, HZ + 300], [BX - 75, BRIDGE_Z], [BX + 75, BRIDGE_Z], [BX + 230, BRIDGE_Z + 90]],
   [[HX, HZ], [HX - 330, HZ + 200]],
 ];
 
@@ -163,8 +163,23 @@ function distSeg(px, pz, ax, az, bx, bz) {
   const t = clamp(((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz), 0, 1);
   return Math.hypot(px - ax - dx * t, pz - az - dz * t);
 }
-function roadDist(x, z) {
+// two asphalt roads with traffic across the lower slope / along the coast plain
+const HWY_DEF = [
+  { z: x => 1990 + 45 * Math.sin(x / 330) + 0.02 * x, cx: z => meander(z), half: 900 },
+  { z: x => 2420 + 30 * Math.sin(x / 260 + 1), cx: z => meander(z), half: 1000 },
+];
+const HWY = HWY_DEF.map(h => {
+  const c = h.cx(h.z(0)), pts = [];
+  for (let x = c - h.half; x <= c + h.half; x += 20) pts.push([x, h.z(x)]);
+  return pts;
+});
+const hwyDist = (x, z) => {
   let d = Infinity;
+  HWY_DEF.forEach((h, i) => { const p = HWY[i]; if (x >= p[0][0] - 10 && x <= p[p.length - 1][0] + 10) d = Math.min(d, Math.abs(z - h.z(x)) * 0.97); });
+  return d;
+};
+function roadDist(x, z) {
+  let d = hwyDist(x, z);
   for (const r of ROADS) for (let i = 0; i < r.length - 1; i++) d = Math.min(d, distSeg(x, z, r[i][0], r[i][1], r[i + 1][0], r[i + 1][1]));
   return d;
 }
@@ -246,6 +261,7 @@ function rawHeight(x, z, lake = true) {
   // shallow stream bed below the gorge
   const dr = riverDist(x, z);
   if (dr < 40 && z > GZ1 - 30) h -= 14 * (1 - smooth(8, 34, dr)) * smooth(GZ1 - 30, GZ1 + 60, z);
+  h -= 45 * smooth(2900, 3150, z);   // the coast
   if (!lake) return h;
   const lr = Math.hypot(x - LX, z - LZ);
   h -= 16 * (1 - smooth(LR * 0.55, LR + 35, lr));
@@ -287,7 +303,9 @@ const riverYAt = z => {
 };
 const inLake = (x, z) => Math.hypot(x - LX, z - LZ) < LR + 60;
 const inRiver = (x, z) => z > RIVER_Z0 && z < RIVER_Z1 && Math.abs(x - riverX(z)) < 15;
-const waterAt = (x, z) => inLake(x, z) ? WATER_Y : inRiver(x, z) ? riverYAt(z) : -Infinity;
+const SEA_Y = rawHeight(meander(2860), 2860, false) - 12;
+const inSea = (x, z) => z > 2800 && groundH(x, z) < SEA_Y;
+const waterAt = (x, z) => inLake(x, z) ? WATER_Y : inRiver(x, z) ? riverYAt(z) : z > 2800 ? SEA_Y : -Infinity;
 const groundOrWater = (x, z) => Math.max(groundH(x, z), waterAt(x, z));
 const isWater = (x, z) => groundH(x, z) < waterAt(x, z);
 
@@ -433,10 +451,27 @@ function terrainColor(cx, cz, h, ny, out) {
 {
   let lo = Infinity;
   for (let ix = 0; ix <= NX; ix++) lo = Math.min(lo, hAt(ix, NZ));
-  const g = new THREE.PlaneGeometry(30000, 30000); g.rotateX(-Math.PI / 2);
-  const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color: '#93b843' }));
-  m.position.set(0, lo - 3, 2000);
+  const g = new THREE.PlaneGeometry(40000, 40000); g.rotateX(-Math.PI / 2);
+  const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ color: '#2a8fc4', roughness: 0.25, metalness: 0.1 }));
+  m.position.set(0, SEA_Y, 2000);
+  m.receiveShadow = true;
   scene.add(m);
+  // islands out in the sea
+  const isl = [];
+  for (let i = 0; i < 9; i++) {
+    const x = sr(-4500, 4500), z = sr(4200, 9000), r = sr(250, 900), h = sr(80, 420);
+    const g2 = new THREE.ConeGeometry(r, h, 9, 3).toNonIndexed();
+    const p = g2.attributes.position, col = [];
+    for (let k = 0; k < p.count; k++) { p.setXYZ(k, p.getX(k) * sr(0.85, 1.15) + x, p.getY(k) + h / 2 + SEA_Y - 5, p.getZ(k) * sr(0.85, 1.15) + z); }
+    for (let k = 0; k < p.count; k += 3) {
+      const yc = (p.getY(k) + p.getY(k + 1) + p.getY(k + 2)) / 3 - SEA_Y;
+      const c = new THREE.Color(yc < 12 ? '#e2d4a2' : yc < h * 0.7 ? '#6f9a3c' : '#a4a097').lerp(FOG, 0.25);
+      for (let q = 0; q < 3; q++) col.push(c.r, c.g, c.b);
+    }
+    g2.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g2.computeVertexNormals();
+    isl.push(g2);
+  }
+  for (const g2 of isl) scene.add(new THREE.Mesh(g2, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })));
 }
 
 // lake
@@ -474,6 +509,55 @@ function terrainColor(cx, cz, h, ny, out) {
   const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.2, metalness: 0.05, flatShading: true, transparent: true, opacity: 0.94 }));
   m.receiveShadow = true;
   scene.add(m);
+}
+
+// asphalt highways with lane markings
+function ribbon(pts, hw, lift, color, dash = 0) {
+  const pos = [];
+  for (let i = 0; i < pts.length - 1; i++) {
+    const [ax, az] = pts[i], [bx, bz] = pts[i + 1];
+    const len = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.ceil(len / 5));
+    const ux = (bx - ax) / len, uz = (bz - az) / len;
+    for (let k = 0; k < n; k++) {
+      const t0 = k / n, t1 = (k + 1) / n;
+      if (dash && Math.floor((i * n + k) / 1) % 3 !== 0) continue;
+      const x0 = ax + (bx - ax) * t0, z0 = az + (bz - az) * t0, x1 = ax + (bx - ax) * t1, z1 = az + (bz - az) * t1;
+      const q = (x, z, off) => { const xx = x - uz * off, zz = z + ux * off; return [xx, Math.max(groundH(xx, zz), waterAt(xx, zz) + 0.3) + lift, zz]; };
+      const A = q(x0, z0, -hw[0]), B = q(x0, z0, hw[1]), Cc = q(x1, z1, hw[1]), D = q(x1, z1, -hw[0]);
+      pos.push(...A, ...D, ...B, ...B, ...D, ...Cc);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ color, side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
+  m.receiveShadow = true;
+  scene.add(m);
+}
+for (const p of HWY) {
+  ribbon(p, [6.5, 6.5], 0.4, '#c9c3b0');            // shoulder
+  ribbon(p, [5.2, 5.2], 0.75, '#55585f');           // asphalt
+  ribbon(p, [0.12, 0.12], 0.9, '#f2f2f2', 1);       // dashed centre line
+  ribbon(p, [-4.85, 5.0], 0.9, '#f2f2f2');          // edge lines
+  ribbon(p, [5.0, -4.85], 0.9, '#f2f2f2');
+}
+// guard rails on the downhill side of the upper road
+{
+  const p = HWY[0], posts = [], rails = [];
+  for (let i = 0; i < p.length - 1; i++) {
+    const [ax, az] = p[i], [bx, bz] = p[i + 1];
+    const len = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / len, uz = (bz - az) / len;
+    const o = (x, z) => { const xx = x + uz * 7.2, zz = z - ux * 7.2; return new THREE.Vector3(xx, groundH(xx, zz) + 0.4, zz); };
+    const a = o(ax, az), b = o(bx, bz);
+    posts.push(a); rails.push([a, b]);
+  }
+  const mat = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3(), X = new THREE.Vector3(1, 0, 0), dir = new THREE.Vector3();
+  const steel = new THREE.MeshLambertMaterial({ color: '#b7bcc4', flatShading: true });
+  const rm = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 0.3, 0.1), steel, rails.length);
+  rails.forEach(([a, b], i) => { dir.subVectors(b, a); const l = dir.length(); dir.normalize(); q.setFromUnitVectors(X, dir); mat.compose(sc.set((a.x + b.x) / 2, (a.y + b.y) / 2 + 0.55, (a.z + b.z) / 2), q, new THREE.Vector3(l, 1, 1)); rm.setMatrixAt(i, mat); });
+  const pm = new THREE.InstancedMesh(new THREE.BoxGeometry(0.12, 0.9, 0.12).translate(0, 0.45, 0), steel, posts.length);
+  posts.forEach((a, i) => { mat.makeTranslation(a.x, a.y, a.z); pm.setMatrixAt(i, mat); });
+  scene.add(rm, pm);
 }
 
 // gravel roads as ribbons draped over the terrain
@@ -665,6 +749,30 @@ instTrees(pines, pineGeo, C('#88aa66'));
 instTrees(leafs, leafGeo, C('#ccd066'));
 for (const l of instTreesLater) instTrees(l, pineGeo, C('#88aa66'));
 {
+  const flowerGeo = new THREE.OctahedronGeometry(0.28, 0).translate(0, 0.38, 0);
+  const tuftGeo = mergeColored([
+    [new THREE.ConeGeometry(0.12, 0.9, 3).translate(0, 0.45, 0).rotateZ(0.25), '#5f9a26'],
+    [new THREE.ConeGeometry(0.12, 0.8, 3).translate(0, 0.4, 0).rotateZ(-0.3), '#6fad2c'],
+    [new THREE.ConeGeometry(0.12, 0.7, 3).translate(0, 0.35, 0).rotateX(0.3), '#7cba33'],
+  ]);
+  const fl = [], tu = [];
+  for (let i = 0; i < 120000 && (fl.length < 14000 || tu.length < 16000); i++) {
+    const z = sr(60, PLAIN_Z + 500), x = meander(z) + sr(-520, 520);
+    if (roadDist(x, z) < 8 || riverDist(x, z) < 18 || isWater(x, z) || slopeAt(x, z) > 0.65 || forestDens(x, z) > 0.06) continue;
+    if (inPlain(x, z) && fieldId(x, z) >= 0) continue;
+    const y = groundH(x, z);
+    if (srand() < 0.5) { if (fl.length < 14000) { const cx = x, cz = z; for (let k = 0; k < 3; k++) fl.push([cx + sr(-1.5, 1.5), cz + sr(-1.5, 1.5)]); } }
+    else if (tu.length < 16000) tu.push([x, z]);
+  }
+  const FL_COLS = ['#8b5cf6', '#5b7cf6', '#ffffff', '#ffd23a', '#e85bb3', '#7a6cf0'];
+  const mat = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), sc = new THREE.Vector3(), p = new THREE.Vector3(), c = new THREE.Color();
+  const fm = new THREE.InstancedMesh(flowerGeo, new THREE.MeshLambertMaterial({ flatShading: true }), fl.length);
+  fl.forEach(([x, z], i) => { const s2 = sr(0.7, 1.3); mat.compose(p.set(x, groundH(x, z), z), q.setFromEuler(e.set(0, srand() * 6, 0)), sc.set(s2, s2, s2)); fm.setMatrixAt(i, mat); fm.setColorAt(i, c.set(pick(FL_COLS))); });
+  const tm = new THREE.InstancedMesh(tuftGeo, flatMat, tu.length);
+  tu.forEach(([x, z], i) => { const s2 = sr(0.8, 1.6); mat.compose(p.set(x, groundH(x, z), z), q.setFromEuler(e.set(0, srand() * 6, 0)), sc.set(s2, s2, s2)); tm.setMatrixAt(i, mat); });
+  scene.add(fm, tm);
+}
+{
   const g = new THREE.DodecahedronGeometry(1, 0);
   const m = new THREE.InstancedMesh(g, plainMat, rocks.length);
   const mat = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), e = new THREE.Euler(), c = new THREE.Color();
@@ -706,6 +814,20 @@ function village(cx, cz, n, rad) {
 }
 village(VX, VZ, 26, 130);
 village(HX, HZ, 11, 85);
+const pools = [];
+HWY.forEach((p, hi) => {
+  for (let i = 1; i < p.length - 1; i += 1) {
+    if (srand() > (hi === 1 ? 0.75 : 0.45)) continue;
+    const [ax, az] = p[i], [bx, bz] = p[i + 1];
+    const len = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / len, uz = (bz - az) / len;
+    const side = srand() < 0.5 ? -1 : 1, off = sr(20, 34);
+    const x = ax - uz * off * side, z = az + ux * off * side;
+    if (slopeAt(x, z) > 0.35 || riverDist(x, z) < 25 || inLake(x, z) || Math.hypot(x - TX, z - TZ) < 90 || inPasture(x, z, 8) || houses.some(h => Math.hypot(h.x - x, h.z - z) < 18)) continue;
+    const rot = Math.atan2(ux, uz) + (srand() < 0.5 ? 0 : Math.PI / 2);
+    addHouse(x, z, sr(9, 14), sr(8, 11), sr(5, 9), rot, pick(WALLS), pick(ROOFS));
+    if (srand() < 0.4) { const px = x - uz * 11 * side, pz = z + ux * 11 * side; pools.push([px, groundH(px, pz), pz, rot]); }
+  }
+});
 // farms with barns
 for (const [fx, fz] of [...FARMS, ...SLOPE_FARMS]) {
   const rot = sr(0, Math.PI);
@@ -773,7 +895,7 @@ for (const [fx, fz] of FARMS) {
 }
 // wind turbines on the valley floor
 const rotors = [];
-for (const [x, z] of [[TX + 720, TZ + 220], [TX + 780, TZ + 520], [TX - 780, TZ + 400]]) {
+for (const [x, z] of [[TX + 720, TZ + 120], [TX + 780, TZ + 330], [TX - 780, TZ + 260]]) {
   const y = groundH(x, z);
   const white = new THREE.MeshLambertMaterial({ color: '#f4f6f8', flatShading: true });
   const g = new THREE.Group(); g.position.set(x, y, z);
@@ -790,6 +912,93 @@ for (const [x, z] of [[TX + 720, TZ + 220], [TX + 780, TZ + 520], [TX - 780, TZ 
   scene.add(g);
   addOb(x, z, 3, y + 62, 'Windrad');
 }
+
+{
+  const water = new THREE.MeshLambertMaterial({ color: '#3fd0e8' }), rim = new THREE.MeshLambertMaterial({ color: '#f1eee4' });
+  for (const [x, y, z, rot] of pools) {
+    const g = new THREE.Group(); g.position.set(x, y, z); g.rotation.y = rot;
+    const b = new THREE.Mesh(new THREE.BoxGeometry(5.5, 0.8, 8.5), rim); b.position.y = 0.1; g.add(b);
+    const w = new THREE.Mesh(new THREE.BoxGeometry(4.5, 0.82, 7.5), water); w.position.y = 0.12; g.add(w);
+    scene.add(g);
+  }
+}
+
+// ---------------- street lamps and traffic ----------------
+{
+  const lampGeo = mergeColored([
+    [new THREE.CylinderGeometry(0.1, 0.14, 8, 6).translate(0, 4, 0), '#7f858d'],
+    [new THREE.BoxGeometry(0.12, 0.12, 2).translate(0, 7.9, 1), '#7f858d'],
+    [new THREE.BoxGeometry(0.45, 0.18, 0.7).translate(0, 7.8, 1.9), '#f6f0c8'],
+  ]);
+  const lamps = [];
+  HWY.forEach(p => {
+    for (let i = 0; i < p.length - 1; i += 2) {
+      const [ax, az] = p[i], [bx, bz] = p[i + 1];
+      const len = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / len, uz = (bz - az) / len;
+      const side = (i / 2) % 2 ? 1 : -1;
+      const x = ax - uz * 7.4 * side, z = az + ux * 7.4 * side;
+      if (riverDist(x, z) < 15) continue;
+      lamps.push([x, groundH(x, z), z, Math.atan2(-uz * side, ux * side) + Math.PI / 2]);
+      addOb(x, z, 0.4, groundH(x, z) + 8.2, 'Laterne');
+    }
+  });
+  const m = new THREE.InstancedMesh(lampGeo, flatMat, lamps.length);
+  const mat = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler(), one = new THREE.Vector3(1, 1, 1), p = new THREE.Vector3();
+  lamps.forEach(([x, y, z, r], i) => { mat.compose(p.set(x, y - 0.2, z), q.setFromEuler(e.set(0, r, 0)), one); m.setMatrixAt(i, mat); });
+  m.castShadow = true;
+  scene.add(m);
+}
+// cars and buses driving along the highways
+const traffic = [];
+const roadPaths = HWY.map(p => { const cum = [0]; for (let i = 1; i < p.length; i++) cum.push(cum[i - 1] + Math.hypot(p[i][0] - p[i - 1][0], p[i][1] - p[i - 1][1])); return { p, cum, len: cum[cum.length - 1] }; });
+const carGeo = mergeColored([
+  [new THREE.BoxGeometry(1.9, 0.75, 4.3).translate(0, 0.65, 0), '#ffffff'],
+  [new THREE.BoxGeometry(1.7, 0.62, 2.2).translate(0, 1.33, -0.25), '#2a3440'],
+  [new THREE.BoxGeometry(2.0, 0.6, 0.65).translate(0, 0.32, 1.35), '#151515'],
+  [new THREE.BoxGeometry(2.0, 0.6, 0.65).translate(0, 0.32, -1.35), '#151515'],
+  [new THREE.BoxGeometry(1.6, 0.18, 0.06).translate(0, 0.78, 2.16), '#f6f3d8'],
+]);
+const busGeo = mergeColored([
+  [new THREE.BoxGeometry(2.5, 2.7, 11).translate(0, 1.75, 0), '#ffffff'],
+  [new THREE.BoxGeometry(2.55, 0.9, 10).translate(0, 2.35, -0.2), '#2a3440'],
+  [new THREE.BoxGeometry(2.6, 0.7, 0.9).translate(0, 0.35, 3.6), '#151515'],
+  [new THREE.BoxGeometry(2.6, 0.7, 0.9).translate(0, 0.35, -3.6), '#151515'],
+]);
+const CAR_COLS = ['#e8e8e8', '#d93b30', '#2f6fdf', '#1c1c1c', '#9aa1aa', '#f2c84b', '#e8e8e8', '#7a8590', '#ff7a2f', '#2fae6a'];
+roadPaths.forEach((rp, ri) => {
+  const n = ri === 0 ? 30 : 22;
+  for (let k = 0; k < n; k++) traffic.push({ rp, s: sr(0, rp.len), dir: srand() < 0.5 ? 1 : -1, v: sr(14, 24), bus: k % 9 === 4, col: pick(CAR_COLS), x: 0, y: 0, z: 0 });
+});
+const carMesh = new THREE.InstancedMesh(carGeo, flatMat, traffic.length);
+const busMesh = new THREE.InstancedMesh(busGeo, flatMat, traffic.length);
+carMesh.castShadow = busMesh.castShadow = true;
+carMesh.frustumCulled = busMesh.frustumCulled = false;
+{
+  const c = new THREE.Color();
+  traffic.forEach((t, i) => { carMesh.setColorAt(i, c.set(t.col)); busMesh.setColorAt(i, c.set(t.bus ? '#f4f4f4' : '#ffffff')); });
+}
+scene.add(carMesh, busMesh);
+const _tm = new THREE.Matrix4(), _tq = new THREE.Quaternion(), _te = new THREE.Euler(), _ts = new THREE.Vector3(), _tp = new THREE.Vector3(), _zero = new THREE.Vector3(0, 0, 0), _one = new THREE.Vector3(1, 1, 1);
+function updateTraffic(dt) {
+  traffic.forEach((t, i) => {
+    const { p, cum, len } = t.rp;
+    t.s = ((t.s + t.v * t.dir * dt) % len + len) % len;
+    let k = 1; while (k < cum.length - 1 && cum[k] < t.s) k++;
+    const f = (t.s - cum[k - 1]) / (cum[k] - cum[k - 1]);
+    const [ax, az] = p[k - 1], [bx, bz] = p[k];
+    const len2 = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / len2, uz = (bz - az) / len2;
+    const lane = 2.6 * t.dir;
+    t.x = lerp(ax, bx, f) - uz * lane; t.z = lerp(az, bz, f) + ux * lane;
+    t.y = Math.max(groundH(t.x, t.z), waterAt(t.x, t.z) + 0.3) + 0.6;
+    const yaw = Math.atan2(ux * t.dir, uz * t.dir);
+    _tm.compose(_tp.set(t.x, t.y, t.z), _tq.setFromEuler(_te.set(0, yaw, 0)), _one);
+    (t.bus ? busMesh : carMesh).setMatrixAt(i, _tm);
+    _tm.compose(_tp, _tq, _zero);
+    (t.bus ? carMesh : busMesh).setMatrixAt(i, _tm);
+  });
+  carMesh.instanceMatrix.needsUpdate = busMesh.instanceMatrix.needsUpdate = true;
+}
+updateTraffic(0);
 
 // ---------------- telephone and power lines ----------------
 const wires = [];      // single wire spans for collision: {ax,az,ay,bx,bz,by,sag,key,minx,maxx,minz,maxz}
@@ -1153,40 +1362,116 @@ const mistMat = new THREE.MeshLambertMaterial({ color: '#ffffff', emissive: '#df
 }
 
 // ---------------- the flier ----------------
-const SUIT = '#1f3a8a', WING = '#ff5a1f', WING2 = '#ffd23a';
+const SUIT = '#dfe92c', WING = '#dfe92c', WING2 = '#1c1c1c';
 const rig = new THREE.Group();              // position + heading
 const pivot = new THREE.Group();            // pitch / bank / hanging
 const model = new THREE.Group();
 rig.add(pivot); pivot.add(model); scene.add(rig);
-model.scale.setScalar(2);
+model.scale.setScalar(1.7);
+// pilot's frame: +z = head, -y = belly, +y = back; the pilot's right wing is on -x
 {
   const suit = new THREE.MeshLambertMaterial({ color: SUIT, flatShading: true });
-  const wingM = new THREE.MeshLambertMaterial({ color: WING, side: THREE.DoubleSide, flatShading: true });
-  const wing2M = new THREE.MeshLambertMaterial({ color: WING2, side: THREE.DoubleSide, flatShading: true });
-  const helmet = new THREE.MeshLambertMaterial({ color: '#ffffff', flatShading: true });
-  const visor = new THREE.MeshLambertMaterial({ color: '#16202e' });
-  const add = (geo, mat, x, y, z) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; model.add(m); return m; };
-  add(new THREE.BoxGeometry(0.44, 0.24, 0.78), suit, 0, 0, 0);                                 // torso
-  add(new THREE.IcosahedronGeometry(0.16, 1), helmet, 0, 0.02, 0.52);                           // helmet
-  add(new THREE.BoxGeometry(0.2, 0.08, 0.12), visor, 0, -0.03, 0.64);
-  add(new THREE.BoxGeometry(0.13, 0.13, 0.95), suit, -0.14, 0, -0.85);                         // legs
-  add(new THREE.BoxGeometry(0.13, 0.13, 0.95), suit, 0.14, 0, -0.85);
-  const armL = add(new THREE.BoxGeometry(0.62, 0.09, 0.1), suit, 0.5, 0, 0.26);
-  const armR = add(new THREE.BoxGeometry(0.62, 0.09, 0.1), suit, -0.5, 0, 0.26);
-  const tri = (pts, mat) => {
-    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pts.flat(), 3)); g.computeVertexNormals();
-    const m = new THREE.Mesh(g, mat); m.castShadow = true; model.add(m); return m;
+  const black = new THREE.MeshLambertMaterial({ color: '#1c1c1c', flatShading: true });
+  const dark = new THREE.MeshLambertMaterial({ color: '#2b2f36', flatShading: true });
+  const visor = new THREE.MeshStandardMaterial({ color: '#2c4158', roughness: 0.15, metalness: 0.6 });
+  const add = (geo, mat, x, y, z, parent = model) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; parent.add(m); return m; };
+  // body
+  const torso = add(new THREE.CylinderGeometry(0.2, 0.17, 0.72, 8).rotateX(Math.PI / 2).scale(1.15, 0.62, 1), suit, 0, 0, 0);
+  add(new THREE.BoxGeometry(0.34, 0.13, 0.5), black, 0, 0.15, 0.02);                          // container (rig)
+  add(new THREE.BoxGeometry(0.2, 0.02, 0.18), suit, 0, 0.222, 0.06);                          // logo patch
+  add(new THREE.BoxGeometry(0.36, 0.05, 0.08), black, 0, 0.13, 0.3);                          // shoulder straps
+  // head
+  const head = new THREE.Group(); head.position.set(0, 0.04, 0.47); model.add(head);
+  add(new THREE.IcosahedronGeometry(0.135, 1).scale(1, 0.95, 1.12), black, 0, 0, 0, head);
+  add(new THREE.SphereGeometry(0.1, 8, 4, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(Math.PI / 2 + 0.5).scale(1.1, 1, 0.8), visor, 0, -0.03, 0.07, head);
+  add(new THREE.BoxGeometry(0.05, 0.04, 0.06), dark, 0, 0.12, 0.03, head);                    // camera on helmet
+  // legs (mostly hidden by the leg wing) and booties
+  const legs = [];
+  for (const sx of [-1, 1]) {
+    const leg = new THREE.Group(); leg.position.set(0.11 * sx, -0.01, -0.33); model.add(leg);
+    add(new THREE.CylinderGeometry(0.075, 0.06, 0.82, 6).rotateX(Math.PI / 2), suit, 0, 0, -0.41, leg);
+    add(new THREE.BoxGeometry(0.11, 0.09, 0.2), black, 0, -0.01, -0.86, leg);
+    legs.push(leg);
+  }
+  // arms: shoulder pivots, arm along the wing's leading edge, glove at the end
+  const arms = [];
+  for (const sx of [-1, 1]) {
+    const arm = new THREE.Group(); arm.position.set(0.19 * sx, 0.01, 0.27); model.add(arm);
+    add(new THREE.CylinderGeometry(0.06, 0.05, 0.64, 6).rotateZ(Math.PI / 2), suit, 0.32 * sx, 0, 0, arm);
+    add(new THREE.BoxGeometry(0.1, 0.05, 0.11), black, 0.68 * sx, 0, 0, arm);                  // glove
+    arms.push(arm);
+  }
+  // inflated wings: grids that are re-shaped every frame (cells, billow, flutter)
+  const makeWing = (nu, nv) => {
+    const g = new THREE.BufferGeometry();
+    const n = nu * nv * 6;
+    g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
+    const col = new Float32Array(n * 3);
+    const cA = new THREE.Color(WING), cB = new THREE.Color('#b9c51f'), cE = new THREE.Color('#1c1c1c');
+    for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
+      const c = j === 0 && i === nu - 1 ? cE : (i % 2 ? cB : cA);   // cell stripes, black tip
+      for (let k = 0; k < 6; k++) { const o = ((i * nv + j) * 6 + k) * 3; col[o] = c.r; col[o + 1] = c.g; col[o + 2] = c.b; }
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, flatShading: true }));
+    m.castShadow = true; m.frustumCulled = false;
+    model.add(m);
+    return { m, g, nu, nv };
   };
-  // arm wings (quad shoulder-hand-hip)
-  const wl = tri([[0.2, 0, 0.32], [0.82, 0, 0.24], [0.2, 0, -0.38], [0.82, 0, 0.24], [0.5, 0, -0.3], [0.2, 0, -0.38]], wingM);
-  const wr = tri([[-0.2, 0, 0.32], [-0.82, 0, 0.24], [-0.2, 0, -0.38], [-0.82, 0, 0.24], [-0.5, 0, -0.3], [-0.2, 0, -0.38]], wingM);
-  // stripe
-  tri([[0.62, 0.005, 0.25], [0.82, 0.005, 0.24], [0.6, 0.005, -0.12]], wing2M);
-  tri([[-0.62, 0.005, 0.25], [-0.82, 0.005, 0.24], [-0.6, 0.005, -0.12]], wing2M);
-  // leg wing
-  const lw = tri([[-0.2, 0, -0.38], [0.2, 0, -0.38], [0.3, 0, -1.3], [-0.2, 0, -0.38], [0.3, 0, -1.3], [-0.3, 0, -1.3]], wingM);
-  model.userData = { armL, armR, wl, wr, lw };
+  const wingL = makeWing(8, 4), wingR = makeWing(8, 4), wingLeg = makeWing(6, 4);
+  model.userData = { arms, legs, head, torso, wingL, wingR, wingLeg };
 }
+// fill a wing grid between a leading edge (a0->a1) and trailing edge (b0->b1); bulge = cell inflation, wave = flutter
+const _wa = new THREE.Vector3(), _wb = new THREE.Vector3(), _wp = new THREE.Vector3();
+function shapeWing(w, a0, a1, b0, b1, bulge, wave, phase) {
+  const pos = w.g.attributes.position.array;
+  const pt = (u, v, out) => {
+    _wa.lerpVectors(a0, a1, u); _wb.lerpVectors(b0, b1, u);
+    out.lerpVectors(_wa, _wb, v);
+    out.y -= bulge * Math.sin(Math.PI * v) * (0.6 + 0.4 * Math.abs(Math.sin(u * w.nu * Math.PI)));
+    out.y += wave * Math.sin(time * 34 + phase + u * 5 + v * 3) * v * (0.4 + u);
+    return out;
+  };
+  const P00 = new THREE.Vector3(), P10 = new THREE.Vector3(), P01 = new THREE.Vector3(), P11 = new THREE.Vector3();
+  let o = 0;
+  for (let i = 0; i < w.nu; i++) for (let j = 0; j < w.nv; j++) {
+    pt(i / w.nu, j / w.nv, P00); pt((i + 1) / w.nu, j / w.nv, P10); pt(i / w.nu, (j + 1) / w.nv, P01); pt((i + 1) / w.nu, (j + 1) / w.nv, P11);
+    for (const p of [P00, P01, P10, P10, P01, P11]) { pos[o++] = p.x; pos[o++] = p.y; pos[o++] = p.z; }
+  }
+  w.g.attributes.position.needsUpdate = true;
+  w.g.computeVertexNormals();
+}
+// pose: sweep (+ = arms forward), spread of the legs, roll asymmetry for turns
+const _a0 = new THREE.Vector3(), _a1 = new THREE.Vector3(), _b0 = new THREE.Vector3(), _b1 = new THREE.Vector3();
+function poseFlier(sweep, legSpread, turn, flutter, standing) {
+  const u = model.userData;
+  for (let k = 0; k < 2; k++) {
+    const sx = k === 0 ? -1 : 1;
+    const arm = u.arms[k];
+    const sw = standing ? -1.25 : sweep + turn * sx * 0.25;
+    arm.rotation.set(0, -sw * sx, standing ? 0 : (0.08 - turn * sx * 0.12) * sx);
+    const leg = u.legs[k];
+    leg.rotation.y = standing ? 0 : legSpread * sx;
+  }
+  if (standing) { u.wingL.m.visible = u.wingR.m.visible = u.wingLeg.m.visible = false; return; }
+  u.wingL.m.visible = u.wingR.m.visible = u.wingLeg.m.visible = true;
+  // arm wings: from shoulder->glove (leading edge) to hip->knee (trailing edge)
+  for (let k = 0; k < 2; k++) {
+    const sx = k === 0 ? -1 : 1;
+    const arm = u.arms[k];
+    arm.updateMatrix();
+    _a0.set(0.17 * sx, 0, 0.3);
+    _a1.set(0.7 * sx, 0, 0).applyMatrix4(arm.matrix);
+    _b0.set(0.16 * sx, 0, -0.3);
+    _b1.set((0.2 + legSpread * 0.4) * sx, 0, -0.62);
+    shapeWing(k === 0 ? u.wingR : u.wingL, _a0, _a1, _b0, _b1, 0.045, flutter, k * 1.7);
+  }
+  // leg wing between the legs
+  _a0.set(-0.12, -0.01, -0.33); _a1.set(0.12, -0.01, -0.33);
+  _b0.set(-(0.13 + legSpread * 0.85), -0.01, -1.12); _b1.set(0.13 + legSpread * 0.85, -0.01, -1.12);
+  shapeWing(u.wingLeg, _a0, _a1, _b0, _b1, 0.04, flutter * 1.3, 3.1);
+}
+poseFlier(0, 0, 0, 0, true);
 
 // canopy
 const canopy = new THREE.Group();
@@ -1358,7 +1643,7 @@ function hint(text) { if (text) { hintEl.textContent = text; hintEl.classList.ad
 
 function resetPlayer() {
   Object.assign(P, { armed: false, stall: false, cl: 0.5, gam: 0, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
-    score: 0, prox: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '' });
+    score: 0, prox: 0, proxScore: 0, mult: 1, highT: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '', pin: 0, slideBonus: 0 });
   P.nearIds = new Set();
   P.pos.set(0, START_Y, -1.2); P.vel.set(0, 0, 0);
   canopy.visible = false; canopy.scale.setScalar(1);
@@ -1410,9 +1695,10 @@ function crash(cause) {
   setTimeout(() => showEnd(false), 1800);
 }
 
-function land(quality, onObstacle) {
+function land(quality, onObstacle, slide = false) {
   state = 'landed'; stateT = 0;
   sfx.land();
+  if (slide) { toast('BAUCHLANDUNG GESCHAFFT! 🤘'); sfx.win(); setTimeout(() => showEnd(true), 2400); return; }
   const dist = Math.hypot(P.pos.x - TX, P.pos.z - TZ);
   P.target = Math.round(Math.max(0, 1000 - dist * 12));
   P.land = quality === 2 ? 300 : quality === 1 ? 100 : 0;
@@ -1426,7 +1712,7 @@ function land(quality, onObstacle) {
 }
 
 function totalScore() {
-  return Math.round(P.dist / 2 + P.prox + P.knapp + P.flare + P.open + P.land + P.target);
+  return Math.round(P.dist / 2 + P.proxScore + P.knapp + P.flare + P.open + P.land + P.target + P.slideBonus);
 }
 
 function showEnd(landed) {
@@ -1440,8 +1726,9 @@ function showEnd(landed) {
     row('Flugzeit', P.flightT.toFixed(1) + ' s'),
     row('Strecke', Math.round(P.dist) + ' m → ' + Math.round(P.dist / 2)),
     row('Max. Speed', Math.round(P.maxV * 3.6) + ' km/h'),
-    row('Bodennähe-Bonus', Math.round(P.prox)),
+    row('Proximity', Math.round(P.proxScore)),
     row('Knapp vorbei', Math.round(P.knapp)),
+    P.slideBonus ? row('Bauchlandung', P.slideBonus) : '',
     row('Flare', P.flare),
     row('Öffnungshöhe', P.open ? '+' + P.open : '0'),
     row('Landung', P.land),
@@ -1458,7 +1745,7 @@ function showEnd(landed) {
   showBest();
 }
 
-const KNAPP_BONUS = { Felsblock: 100, Felsturm: 150, Kirchturm: 250, Burgturm: 200, Strommast: 150, Windrad: 150, Mast: 70, Kirche: 120, Haus: 90, Scheune: 90, Heustadel: 80, Hütte: 80, Silo: 90, Burg: 120, Baum: 25, Felsen: 30 };
+const KNAPP_BONUS = { Laterne: 60, Felsblock: 100, Felsturm: 150, Kirchturm: 250, Burgturm: 200, Strommast: 150, Windrad: 150, Mast: 70, Kirche: 120, Haus: 90, Scheune: 90, Heustadel: 80, Hütte: 80, Silo: 90, Burg: 120, Baum: 25, Felsen: 30 };
 let toastCool = 0;
 function bonus(points, label, big = true) {
   P.knapp += points;
@@ -1508,6 +1795,7 @@ function autopilot() {
 }
 
 function flyStep(dt, inp) {
+  P.pin = lerp(P.pin || 0, inp.pitch, Math.min(1, dt * 6));
   P.bank += (inp.roll * 1.05 - P.bank) * Math.min(1, dt * 3.2);
   const wasStall = P.stall;
   const turn = aeroStep(P, inp.pitch, P.bank, dt);
@@ -1557,6 +1845,24 @@ function step(dt) {
   } else if (state === 'canopy') {
     canopyStep(dt, inp);
     P.flightT += dt;
+  } else if (state === 'slide') {
+    // sliding on the belly: friction, a little steering, dust
+    P.V = Math.max(0, P.V - (7 + P.V * 0.08) * dt);
+    P.h = wrapAngle(P.h - inp.roll * 0.25 * dt);
+    P.gamma = 0;
+    P.vel.set(Math.sin(P.h) * P.V, 0, Math.cos(P.h) * P.V);
+    P.pos.addScaledVector(P.vel, dt);
+    P.pos.y = groundOrWater(P.pos.x, P.pos.z);
+    if (Math.random() < dt * 30 && P.V > 2) spawn(P.pos.x + sr(-1, 1), P.pos.y + 0.3, P.pos.z + sr(-1, 1), sr(-3, 3) - P.vel.x * 0.1, sr(1, 4), sr(-3, 3) - P.vel.z * 0.1, sr(0.5, 1), sr(0.3, 0.7), pick(['#b9a77a', '#8fae5a', '#cfc2a0']), -5);
+    let hit = null;
+    forNearObs(P.pos.x, P.pos.z, o => { if (Math.hypot(P.pos.x - o.x, P.pos.z - o.z) < o.r + 0.5 && P.pos.y < o.top) hit = o; });
+    if (hit) return crash(hit.kind);
+    if (isWater(P.pos.x, P.pos.z)) return crash('Ins Wasser gerutscht');
+    if (P.V < 0.8) {
+      P.slideBonus = 400 + Math.round(Math.max(0, 600 - Math.hypot(P.pos.x - TX, P.pos.z - TZ) * 6));
+      return land(1, null, true);
+    }
+    return;
   } else return;
 
   const prevX = P.pos.x, prevZ = P.pos.z;
@@ -1614,6 +1920,18 @@ function step(dt) {
     }
   }
 
+  // traffic
+  if (agl < 30) {
+    for (let i = 0; i < traffic.length; i++) {
+      const t = traffic[i];
+      const d = Math.hypot(P.pos.x - t.x, P.pos.z - t.z);
+      if (d > 14) continue;
+      const top = t.y + (t.bus ? 3.2 : 1.8), r = t.bus ? 5 : 2.4;
+      if (d < r && P.pos.y < top) hitLine = t.bus ? 'Bus' : 'Auto';
+      else if (state === 'fly' && d < r + 6 && P.pos.y < top + 7 && !P.nearIds.has('c' + i)) { P.nearIds.add('c' + i); bonus(t.bus ? 250 : 150, t.bus ? 'KNAPP ÜBER DEN BUS!' : 'KNAPP ÜBERS AUTO!'); }
+    }
+  }
+
   if (state === 'fly') {
     for (const gt of gates) {
       if (gt.done || Math.abs(P.pos.x - gt.x) > 150 || Math.abs(P.pos.z - gt.z) > 150) continue;
@@ -1625,17 +1943,31 @@ function step(dt) {
   }
 
   if (state === 'fly') {
-    if (agl < 0.6) return crash(overWater ? (inLake(P.pos.x, P.pos.z) ? 'Ab in den See' : 'Ab in den Fluss') : 'Boden');
+    if (agl < 0.6) {
+      if (!overWater && P.gamma > -0.33 && P.V < 58 && slopeAt(P.pos.x, P.pos.z) < 0.3 && !hitOb) {
+        state = 'slide'; stateT = 0; P.pos.y = g; P.slideV = P.V;
+        chuteBtn.style.display = 'none'; hint(''); toast('BAUCHLANDUNG!'); sfx.land(); shake = 0.6;
+        return;
+      }
+      return crash(overWater ? (inSea(P.pos.x, P.pos.z) ? 'Ab ins Meer' : inLake(P.pos.x, P.pos.z) ? 'Ab in den See' : 'Ab in den Fluss') : 'Boden');
+    }
     if (hitOb) return crash(hitOb.kind);
     if (hitBox) return crash(hitBox.kind);
     if (hitLine) return crash(hitLine);
-    // proximity bonus
+    // proximity score: the lower and faster, the more; staying low raises the multiplier (up to x5)
     if (agl < 40) {
       const k = (40 - agl) / 40;
-      P.prox += dt * k * k * 120 * (P.V / 50);
-      P.lowT += dt;
-      if (agl < 9 && P.lowT > 0.4 && Math.random() < dt * 2) bonus(25, 'SUPER KNAPP! 🔥', false);
-    } else P.lowT = 0;
+      P.proxScore += dt * k * k * 260 * (P.V / 55) * P.mult;
+      if (agl < 22) {
+        P.lowT += dt;
+        const m = Math.min(5, 1 + Math.floor(P.lowT / 3));
+        if (m > P.mult) { P.mult = m; toast(`MULTI x${m}!`); sfx.ding(); }
+      }
+      P.highT = 0;
+    } else {
+      P.highT = (P.highT || 0) + dt;
+      if (P.highT > 1.2 && P.mult > 1) { P.mult = 1; P.lowT = 0; toast('Multi verloren'); }
+    }
     // UI prompts
     chuteBtn.style.display = P.flightT > 4 ? 'block' : 'none';
     const late = P.pos.z > PLAIN_Z - 250;
@@ -1664,20 +1996,29 @@ function updateFlierVisual(dt) {
   rig.position.copy(P.pos);
   rig.rotation.y = P.h;
   const u = model.userData;
-  if (state === 'fly' || state === 'crashed' && P.canopyT === 0) {
-    const pitch = P.gamma + P.aoa;
-    pivot.rotation.order = 'YXZ';
+  pivot.rotation.order = 'YXZ';
+  if (state === 'fly' || state === 'slide' || (state === 'crashed' && P.canopyT === 0)) {
+    const sliding = state === 'slide';
+    const pitch = sliding ? 0.05 : P.gamma + P.aoa;
     pivot.rotation.x = lerp(pivot.rotation.x, -pitch, Math.min(1, dt * 8));
-    pivot.rotation.z = lerp(pivot.rotation.z, P.bank, Math.min(1, dt * 8));
-    pivot.position.y = lerp(pivot.position.y, 0, Math.min(1, dt * 3));
-    const flutter = Math.sin(time * 40) * 0.02 * clamp(P.V / 60, 0, 1);
-    u.wl.rotation.z = flutter; u.wr.rotation.z = -flutter; u.lw.rotation.x = flutter;
+    pivot.rotation.z = lerp(pivot.rotation.z, sliding ? Math.sin(time * 9) * 0.05 : P.bank, Math.min(1, dt * 8));
+    pivot.position.y = lerp(pivot.position.y, sliding ? 0.35 : 0, Math.min(1, dt * 3));
+    const p = P.pin || 0, turn = P.bank / 1.05;
+    const sweep = sliding ? -0.7 : P.stall ? 0.35 + Math.sin(time * 11) * 0.15 : 0.08 + (p > 0 ? p * 0.32 : p * 0.5);
+    P.sweep = lerp(P.sweep ?? sweep, sweep, Math.min(1, dt * 7));
+    const legSpread = sliding ? 0.02 : 0.07 + Math.max(0, p) * 0.12 + (P.stall ? 0.08 : 0);
+    const flutter = sliding ? 0.004 : 0.01 * clamp(P.V / 60, 0, 1.5) + (P.stall ? 0.03 : 0);
+    poseFlier(P.sweep, legSpread, turn, flutter, false);
+    u.head.rotation.set(-p * 0.25, -turn * 0.45, 0);
+    model.rotation.y = lerp(model.rotation.y, -turn * 0.12, Math.min(1, dt * 5));
+    model.rotation.z = Math.sin(time * 2.3) * 0.025 * (sliding ? 0 : 1);
   } else if (state === 'canopy' || state === 'landed') {
-    pivot.rotation.order = 'YXZ';
     const hang = state === 'landed' ? -Math.PI / 2 : -Math.PI / 2 + 0.15;
     pivot.rotation.x = lerp(pivot.rotation.x, hang, Math.min(1, dt * 4));
     pivot.rotation.z = lerp(pivot.rotation.z, P.bank, Math.min(1, dt * 4));
     pivot.position.y = lerp(pivot.position.y, 2.6, Math.min(1, dt * 3));
+    model.rotation.set(0, 0, 0);
+    poseFlier(0, 0, 0, 0, true);
     canopy.rotation.z = P.bank * 0.6;
     canopy.rotation.x = -P.brake * 0.25;
     if (state === 'landed') {
@@ -1685,6 +2026,8 @@ function updateFlierVisual(dt) {
       canopy.position.y = lerp(canopy.position.y, 1, dt * 1.5);
       canopy.position.z = lerp(canopy.position.z, -5, dt * 1.5);
     }
+  } else {
+    poseFlier(0, 0, 0, 0, true);
   }
 }
 
@@ -1700,17 +2043,17 @@ function updateCamera(dt) {
     want = _v.set(Math.sin(a) * 6 - 3, START_Y + 6, -Math.cos(a) * 6 - 10);
     look = _w.set(0, START_Y - 170, 420);
     k = 3;
-  } else if (state === 'fly') {
+  } else if (state === 'fly' || state === 'slide') {
     // camera rides close behind the flier: only its direction is smoothed, so the flier never runs away
     if (camState.h === undefined) { camState.h = P.h; camState.g = P.gamma; }
-    camState.h += wrapAngle(P.h - camState.h) * (1 - Math.exp(-dt * 6));
+    camState.h += wrapAngle(P.h - camState.h) * (1 - Math.exp(-dt * 4));
     camState.g = lerp(camState.g, Math.max(P.gamma, -0.9), 1 - Math.exp(-dt * 4));
     const ch = Math.cos(camState.g);
     const dx = Math.sin(camState.h) * ch, dy = Math.sin(camState.g), dz = Math.cos(camState.h) * ch;
-    const back = 8 + P.V * 0.035;
-    want = _v.set(P.pos.x - dx * back, P.pos.y - dy * back + 2.2, P.pos.z - dz * back);
-    look = _w.set(P.pos.x + dx * 20, P.pos.y + dy * 20 + 0.8, P.pos.z + dz * 20);
-    k = 22;
+    const back = 4.6 + P.V * 0.012;
+    want = _v.set(P.pos.x - dx * back, P.pos.y - dy * back + 2.0, P.pos.z - dz * back);
+    look = _w.set(P.pos.x + dx * 16, P.pos.y + dy * 16 - 0.6, P.pos.z + dz * 16);
+    k = 16;
   } else if (state === 'canopy') {
     const fx = Math.sin(P.h), fz = Math.cos(P.h);
     want = _v.set(P.pos.x - fx * 17, P.pos.y + 5, P.pos.z - fz * 17);
@@ -1729,7 +2072,7 @@ function updateCamera(dt) {
   if (camState.pos.y < gmin) camState.pos.y = gmin;
   camera.position.copy(camState.pos);
   // keep the flier in sight: if terrain sits between camera and flier, lift the camera
-  if (state === 'fly' || state === 'canopy') {
+  if (state === 'fly' || state === 'canopy' || state === 'slide') {
     let need = 0;
     for (let k2 = 1; k2 < 8; k2++) {
       const t = k2 / 8;
@@ -1745,31 +2088,43 @@ function updateCamera(dt) {
     shake = Math.max(0, shake - dt * 1.5);
   }
   camera.lookAt(camState.look);
-  camState.roll = lerp(camState.roll, state === 'fly' ? P.bank * 0.35 : 0, Math.min(1, dt * 4));
+  camState.roll = lerp(camState.roll, state === 'fly' ? P.bank * 0.22 : 0, Math.min(1, dt * 4));
   camera.rotateZ(-camState.roll);
   const base = camera.userData.base;
-  const fov = state === 'fly' ? base + clamp((P.V - 40) / 40, 0, 1) * 14 : base;
+  const fov = state === 'fly' ? base + clamp((P.V - 40) / 40, 0, 1) * 10 : base;
   camState.fov = lerp(camState.fov, fov, Math.min(1, dt * 3));
   camera.fov = camState.fov; camera.updateProjectionMatrix();
   camera.userData.sky.position.copy(camera.position);
 }
 
 // ---------------- HUD ----------------
-const altB = $('alt').querySelector('b'), spdEl = $('spd'), scoreB = $('score').querySelector('b'), navI = $('nav').querySelector('i'), navS = $('nav').querySelector('span');
+const totalB = $('total').querySelector('b'), navI = $('nav').querySelector('i'), navS = $('nav').querySelector('span');
+const H = { time: $('sTime'), agl: $('sAgl'), alt: $('sAlt'), dist: $('sDist'), prox: $('proxScore'), multi: $('proxMulti'), fill: $('proxFill'), spd: $('sSpd'), sink: $('sSink'), glide: $('sGlide') };
 let hudT = 0;
 function updateHud(dt) {
   hudT -= dt; if (hudT > 0) return; hudT = 0.08;
   const agl = Math.max(0, P.pos.y - groundOrWater(P.pos.x, P.pos.z));
-  altB.textContent = Math.round(agl);
-  spdEl.textContent = Math.round(P.V * 3.6) + ' km/h';
-  scoreB.textContent = state === 'fly' || state === 'canopy' ? totalScore() : scoreB.textContent;
+  const t = P.flightT;
+  H.time.textContent = `${String(Math.floor(t / 60)).padStart(2, '0')}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+  H.agl.textContent = Math.round(agl) + ' m';
+  H.alt.textContent = Math.round(P.pos.y - SEA_Y) + ' m';
+  H.dist.textContent = Math.round(P.dist) + ' m';
+  H.prox.textContent = Math.round(P.proxScore).toLocaleString('de-CH');
+  H.multi.textContent = 'x' + P.mult;
+  const lvl = state === 'fly' ? clamp((40 - agl) / 36, 0, 1) : 0;
+  H.fill.style.height = (lvl * 100).toFixed(0) + '%';
+  H.fill.style.background = lvl > 0.75 ? '#ff4a2a' : lvl > 0.45 ? '#ffd23a' : '#7be04a';
+  const hs = Math.hypot(P.vel.x, P.vel.z), sink = -P.vel.y;
+  H.spd.textContent = Math.round(P.V * 3.6);
+  H.sink.textContent = Math.round(sink) + ' m/s';
+  H.glide.textContent = sink > 0.5 ? (hs / sink).toFixed(1) : '∞';
+  if (state === 'fly' || state === 'canopy' || state === 'slide') totalB.textContent = totalScore().toLocaleString('de-CH');
   const dx = TX - P.pos.x, dz = TZ - P.pos.z;
   const bearing = wrapAngle(Math.atan2(dx, dz) - P.h);
   navI.style.transform = `rotate(${-bearing}rad)`;
   const d = Math.hypot(dx, dz);
   navS.textContent = d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m';
-  const prox = state === 'fly' ? clamp((18 - agl) / 16, 0, 1) : 0;
-  vign.style.opacity = prox.toFixed(2);
+  vign.style.opacity = (state === 'fly' ? clamp((14 - agl) / 12, 0, 1) * 0.8 : 0).toFixed(2);
 }
 
 // ---------------- main loop ----------------
@@ -1789,6 +2144,7 @@ function frame(now) {
   const flyIntensity = state === 'fly' ? clamp((P.V - 35) / 35, 0, 1) * 0.7 + clamp((40 - (P.pos.y - groundOrWater(P.pos.x, P.pos.z))) / 40, 0, 1) * 0.5 : 0;
   updateLines(dt, state === 'fly' ? P.V : 0, flyIntensity);
   for (const r of rotors) r.rotation.z += dt * 1.2;
+  updateTraffic(dt);
   for (let i = 0; i < flags.length; i++) flags[i].rotation.y = Math.sin(time * 4 + i) * 0.35;
   sprayT -= dt;
   if (sprayT <= 0) {
@@ -1815,6 +2171,6 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
-if (params.has('debug')) window.__game = { P, get state() { return state; }, groundH, TX, TZ, HX, HZ, riverX, riverYAt, meander, CASTLE, ARCH, BRIDGE_Z, BX, falls, wires, fences, gorgeX, PINS, BLOCKS, RIDGE_Z, NOTCH_X, ridgeZ, CLIFFS, profileH, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
+if (params.has('debug')) window.__game = { P, get state() { return state; }, groundH, TX, TZ, HX, HZ, riverX, riverYAt, meander, CASTLE, ARCH, BRIDGE_Z, BX, falls, wires, fences, gorgeX, PINS, BLOCKS, HWY, traffic, SEA_Y, RIDGE_Z, NOTCH_X, ridgeZ, CLIFFS, profileH, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
 document.addEventListener('visibilitychange', () => { if (ac) document.hidden ? ac.suspend() : ac.resume(); });
 

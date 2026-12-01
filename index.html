@@ -30,19 +30,37 @@
     position: fixed; inset: 0; pointer-events: none; opacity: 0;
     background: radial-gradient(ellipse at center, rgba(255,255,255,0) 55%, rgba(255,60,30,.55) 100%);
   }
-  #hud { position: fixed; inset: 0; pointer-events: none; display: none; }
-  #alt { position: absolute; left: 16px; top: calc(12px + var(--sat)); }
-  #alt b { font-size: 40px; line-height: 1; font-variant-numeric: tabular-nums; }
-  #alt span { display: block; font-size: 13px; opacity: .9; }
-  #spd { position: absolute; left: 16px; top: calc(78px + var(--sat)); font-size: 18px; font-variant-numeric: tabular-nums; }
-  #score { position: absolute; right: 16px; top: calc(12px + var(--sat)); text-align: right; }
-  #score b { font-size: 34px; line-height: 1; font-variant-numeric: tabular-nums; }
-  #score span { display: block; font-size: 13px; opacity: .9; }
-  #nav { position: absolute; left: 0; right: 0; top: calc(112px + var(--sat)); text-align: center; font-size: 15px; }
-  #nav i { display: inline-block; font-style: normal; font-size: 22px; transition: transform .1s; }
+  #hud { position: fixed; inset: 0; pointer-events: none; display: none; font-style: italic; }
+  #hud b { font-variant-numeric: tabular-nums; }
+  #total { position: absolute; left: 12px; top: calc(8px + var(--sat)); }
+  #total span { display: block; font-size: 12px; letter-spacing: 2px; opacity: .85; }
+  #total b { font-size: 34px; line-height: 1; }
+  #stats { position: absolute; right: 0; top: calc(8px + var(--sat)); width: 190px; }
+  #stats div { display: flex; justify-content: space-between; align-items: baseline; padding: 3px 10px 3px 12px; margin-bottom: 3px;
+    background: linear-gradient(90deg, rgba(20,40,70,.25), rgba(20,40,70,.6)); border-radius: 6px 0 0 6px; }
+  #stats span { font-size: 9.5px; letter-spacing: .5px; opacity: .85; }
+  #stats b { font-size: 17px; }
+  #prox { position: absolute; left: 14px; top: calc(78px + var(--sat)); display: flex; gap: 8px; align-items: stretch; transform: rotate(-4deg); }
+  #proxText { display: flex; flex-direction: column; align-items: flex-end; }
+  #proxText span { font-size: 12px; letter-spacing: 1.5px; color: #cfe6ff; }
+  #proxText b { font-size: 36px; line-height: 1; }
+  #proxText i { font-size: 10px; font-style: italic; }
+  #proxText em { font-size: 26px; color: #ff8a1f; font-style: italic; font-weight: 900; }
+  #proxBar { width: 9px; height: 78px; background: rgba(255,255,255,.25); border-radius: 4px; position: relative; overflow: hidden; }
+  #proxFill { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: #7be04a; border-radius: 4px; }
+  #nav { position: absolute; right: 12px; top: calc(150px + var(--sat)); font-size: 13px; font-style: normal; }
+  #nav i { display: inline-block; font-style: normal; font-size: 18px; transition: transform .1s; }
+  #speed { position: absolute; right: 0; bottom: calc(18px + var(--sab)); width: 200px; }
+  #speed div { display: flex; justify-content: space-between; align-items: baseline; padding: 2px 10px 2px 12px; margin-top: 3px;
+    background: linear-gradient(90deg, rgba(20,40,70,.25), rgba(20,40,70,.6)); border-radius: 6px 0 0 6px; }
+  #speed span { font-size: 10px; letter-spacing: .5px; opacity: .85; }
+  #speed b { font-size: 18px; }
+  #speed .big b { font-size: 40px; line-height: 1; }
+  #speed .big small { font-size: 12px; margin-left: 2px; }
+  #speed .big span { color: #9fd0ff; font-size: 13px; }
   #toast { position: absolute; left: 0; right: 0; top: 30%; text-align: center; font-size: 36px; font-weight: 900; opacity: 0; }
   #toast.pop { animation: pop 1.2s ease-out forwards; }
-  #hint { position: absolute; left: 0; right: 0; bottom: calc(150px + var(--sab)); text-align: center; font-size: 19px; opacity: 0; transition: opacity .3s; }
+  #hint { position: absolute; left: 0; right: 0; bottom: calc(190px + var(--sab)); text-align: center; font-size: 19px; opacity: 0; transition: opacity .3s; }
   #hint.on { opacity: 1; animation: blink 1s infinite; }
   @keyframes blink { 50% { opacity: .55; } }
   @keyframes pop {
@@ -50,12 +68,12 @@
     30% { transform: scale(1); } 75% { opacity: 1; } 100% { transform: translateY(-20px); opacity: 0; }
   }
   #chute {
-    position: fixed; left: 50%; bottom: calc(34px + var(--sab)); transform: translateX(-50%);
+    position: fixed; left: 14px; bottom: calc(24px + var(--sab));
     font: inherit; font-size: 22px; font-weight: 900; padding: 18px 34px; border: 0; border-radius: 40px;
-    background: #ff5a1f; color: #fff; box-shadow: 0 6px 0 #b83a0c, 0 10px 24px rgba(0,0,0,.3);
+    background: #ff5a1f; color: #fff; box-shadow: 0 6px 0 #b83a0c, 0 10px 24px rgba(0,0,0,.3); font-size: 17px; padding: 14px 20px;
     display: none;
   }
-  #chute:active { transform: translateX(-50%) translateY(4px); box-shadow: 0 2px 0 #b83a0c; }
+  #chute:active { transform: translateY(4px); box-shadow: 0 2px 0 #b83a0c; }
   #chute.urgent { animation: pulse .6s infinite; }
   @keyframes pulse { 50% { background: #ff2a1f; } }
 
@@ -87,14 +105,27 @@
 <div id="vignette"></div>
 
 <div id="hud">
-  <div id="alt" class="t"><b>0</b><span>m über Grund</span></div>
-  <div id="spd" class="t">0 km/h</div>
-  <div id="score" class="t"><b>0</b><span>Punkte</span></div>
-  <div id="nav" class="t"><i>⬆</i> Landeplatz <span>0 km</span></div>
+  <div id="total" class="t"><span>TOTAL SCORE</span><b>0</b></div>
+  <div id="stats" class="t">
+    <div><span>FLUGZEIT</span><b id="sTime">00:00</b></div>
+    <div><span>HÖHE ÜBER GRUND</span><b id="sAgl">0 m</b></div>
+    <div><span>HÖHE Ü. M.</span><b id="sAlt">0 m</b></div>
+    <div><span>DISTANZ</span><b id="sDist">0 m</b></div>
+  </div>
+  <div id="prox" class="t">
+    <div id="proxText"><span>PROXIMITY</span><b id="proxScore">0</b><i>MULTI <em id="proxMulti">x1</em></i></div>
+    <div id="proxBar"><div id="proxFill"></div></div>
+  </div>
+  <div id="nav" class="t"><i>⬆</i> <span>0 km</span></div>
+  <div id="speed" class="t">
+    <div class="big"><span>SPEED</span><b id="sSpd">0</b><small>km/h</small></div>
+    <div><span>SINKRATE</span><b id="sSink">0 m/s</b></div>
+    <div><span>GLEITZAHL</span><b id="sGlide">0.0</b></div>
+  </div>
   <div id="toast" class="t"></div>
   <div id="hint" class="t"></div>
 </div>
-<button id="chute">🪂 SCHIRM ZIEHEN</button>
+<button id="chute">🪂 SCHIRM</button>
 <div id="stick"><div class="base"></div><div class="knob"></div></div>
 
 <div id="menu" class="screen">
@@ -103,8 +134,8 @@
     ☝️ Ein Finger, irgendwo ziehen:<br>
     ↔️ links / rechts = Kurve<br>
     ⬇️ nach unten = hochziehen &nbsp;·&nbsp; ⬆️ nach oben = abtauchen<br>
-    🔥 Knapp über Boden, Zäune 🔥 Knapp über Boden &amp; Bäumen = Bonuspunkte<br>amp; Leitungen, an Masten 🔥 Knapp über Boden &amp; Bäumen = Bonuspunkte<br>amp; Kirchtürmen vorbei, unter Leitungen durch = Bonus<br>
-    🪂 Am Ende: hochziehen (Flare), dann Schirm ziehen, mit dem Schirm zum Landekreis, kurz vorm Boden nach unten ziehen = bremsen.
+    🔥 Tief fliegen = Proximity-Punkte, länger tief = höherer Multiplikator (bis x5)<br>🚗 Über Autos, Zäune &amp; Leitungen, an Masten &amp; Kirchtürmen vorbei = Bonus<br>
+    🪂 Am Ende: Flare &amp; Schirm zum Landekreis – oder flach und langsam auf Wiese/Straße aufsetzen = Bauchlandung!
   </div>
   <button class="btn" id="go">Springen!</button>
   <div class="t" id="best" style="font-size:14px;opacity:.9"></div>
