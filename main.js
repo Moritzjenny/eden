@@ -2137,7 +2137,7 @@ function updateFlierVisual(dt) {
     const p = P.pin || 0, turn = P.bank / 1.05;
     const sweep = sliding ? -0.7 : P.stall ? 0.35 + Math.sin(time * 11) * 0.15 : 0.08 + (p > 0 ? p * 0.32 : p * 0.5);
     P.sweep = lerp(P.sweep ?? sweep, sweep, Math.min(1, dt * 7));
-    const legSpread = sliding ? 0.02 : 0.07 + Math.max(0, p) * 0.12 + (P.stall ? 0.08 : 0);
+    const legSpread = sliding ? 0.1 : 0.2 + Math.max(0, p) * 0.08 - Math.max(0, -p) * 0.06 + (P.stall ? 0.08 : 0);
     const flutter = sliding ? 0.004 : 0.01 * clamp(P.V / 60, 0, 1.5) + (P.stall ? 0.03 : 0);
     poseFlier(P.sweep, legSpread, turn, flutter, false);
     flier.head.rotation.set(-p * 0.25, -turn * 0.45, 0);
@@ -2260,7 +2260,7 @@ function frame(now) {
   last = now; time += dt;
   toastCool -= dt;
 
-  step(dt);
+  if (!window.__pause) step(dt);
   updateFlierVisual(dt);
   updateCamera(dt);
   if (state !== 'menu') updateHud(dt);

@@ -78,7 +78,7 @@ export function createFlier(scene) {
   const legs = [];
   for (const sx of [-1, 1]) {
     const leg = new THREE.Group(); leg.position.set(0.1 * sx, -0.01, -0.3); model.add(leg);
-    add(new THREE.CapsuleGeometry(0.05, 0.62, 4, 10).rotateX(Math.PI / 2), pantsMat, 0, -0.02, -0.38, leg);
+    add(new THREE.CapsuleGeometry(0.058, 0.66, 4, 10).rotateX(Math.PI / 2), suitMat, 0, 0.0, -0.4, leg);
     add(new THREE.CapsuleGeometry(0.058, 0.13, 4, 8).rotateX(-0.2).scale(1, 0.85, 1), shoe, 0, -0.05, -0.8, leg);        // shoe
     add(new THREE.BoxGeometry(0.115, 0.035, 0.27), sole, 0, -0.1, -0.79, leg);                                            // sole
     legs.push(leg);
@@ -141,22 +141,26 @@ export function createFlier(scene) {
       const sx = k === 0 ? -1 : 1;
       const sw = standing ? -1.25 : sweep + turn * sx * 0.25;
       arms[k].rotation.set(0, -sw * sx, standing ? 0 : (0.08 - turn * sx * 0.12) * sx);
-      legs[k].rotation.y = standing ? 0 : legSpread * sx;
+      legs[k].rotation.y = standing ? 0 : -legSpread * sx;   // feet apart: a V
     }
     const vis = !standing;
     wingL.m.visible = wingR.m.visible = wingLeg.m.visible = vis;
     if (!vis) return;
+    // points on the legs (pilot frame): hip joint, knee, ankle; outer and inner side
+    const legPt = (k, along, side) => { legs[k].updateMatrix(); return new THREE.Vector3(side * 0.055, 0.02, -along).applyMatrix4(legs[k].matrix); };
     for (let k = 0; k < 2; k++) {
       const sx = k === 0 ? -1 : 1;
       arms[k].updateMatrix();
+      // arm wing: wrist -> shoulder along the arm, closed along the body and the outside of the leg down to the knee
       _a0.set(0.17 * sx, 0.01, 0.3);
       _a1.set(0.7 * sx, 0, 0).applyMatrix4(arms[k].matrix);
-      _b0.set(0.15 * sx, 0.02, -0.36);
-      _b1.set((0.3 + legSpread * 0.4) * sx, 0.02, -0.78);
+      _b0.copy(legPt(k, 0.02, 0.3 * sx)).setY(0.02);
+      _b1.copy(legPt(k, 0.55, 0.3 * sx)).setY(0.02);
       shapeWing(k === 0 ? wingR : wingL, _a0, _a1, _b0, _b1, 0.05, flutter, k * 1.7);
     }
-    _a0.set(-0.15, 0.05, -0.25); _a1.set(0.15, 0.05, -0.25);
-    _b0.set(-(0.2 + legSpread * 0.85), 0.035, -1.02); _b1.set(0.2 + legSpread * 0.85, 0.035, -1.02);
+    // leg wing: between the legs, from the crotch to the ankles (inner side of each leg)
+    _a0.copy(legPt(0, 0.0, 0.3)).setY(0.03); _a1.copy(legPt(1, 0.0, -0.3)).setY(0.03);
+    _b0.copy(legPt(0, 0.8, 0.3)).setY(0.02); _b1.copy(legPt(1, 0.8, -0.3)).setY(0.02);
     shapeWing(wingLeg, _a0, _a1, _b0, _b1, -0.05, flutter * 1.3, 3.1);
   }
   pose(0, 0, 0, 0, true, 0);
