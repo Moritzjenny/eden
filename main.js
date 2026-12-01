@@ -815,9 +815,9 @@ function spruceGeo(H, R, tiers, seedOff) {
   g.setIndex(I);
   return g;
 }
-const pineGeo = spruceCards(15, 3.6, 9, 7);
-const pineSlimGeo = spruceCards(18, 2.8, 11, 6);
-const leafGeo = leafCards(9, 3.4, 18);
+const pineGeo = spruceCards(15, 3.6, 10, 9);
+const pineSlimGeo = spruceCards(18, 2.8, 12, 8);
+const leafGeo = leafCards(9, 3.4, 26);
 const pines = [], leafs = [], rocks = [];
 const instTreesLater = [];
 for (let i = 0; i < 160000 && pines.length + leafs.length < 11000; i++) {

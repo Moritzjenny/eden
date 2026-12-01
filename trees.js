@@ -106,7 +106,6 @@ function addCore(B, geo, col) {
 }
 export function spruceCards(H, R, tiers, perTier) {
   const B = { P: [], N: [], U: [], C: [], I: [] };
-  addCore(B, new THREE.ConeGeometry(R * 0.62, H * 0.78, 7).translate(0, H * 0.53, 0), new THREE.Color('#d8e0c8'));
   addTrunk(B, H * 0.92, 0.32 * R / 3, 0.06, new THREE.Color('#4a3424'));
   const dark = new THREE.Color('#9aa88c'), light = new THREE.Color('#ffffff');
   const up = new THREE.Vector3(0, 1, 0);
@@ -137,7 +136,6 @@ export function spruceCards(H, R, tiers, perTier) {
 export function leafCards(H, R, clusters) {
   const B = { P: [], N: [], U: [], C: [], I: [] };
   addTrunk(B, H * 0.6, 0.35, 0.12, new THREE.Color('#5a4232'));
-  addCore(B, new THREE.IcosahedronGeometry(R * 0.7, 1).scale(1, 0.85, 1).translate(0, H * 0.68, 0), new THREE.Color('#d8e0c8'));
   const cy = H * 0.68;
   const dark = new THREE.Color('#a8b498'), light = new THREE.Color('#ffffff');
   for (let i = 0; i < clusters; i++) {
@@ -157,7 +155,7 @@ export function leafCards(H, R, clusters) {
 }
 
 export function createFoliageMaterial(timeUniform) {
-  const mat = new THREE.MeshLambertMaterial({ map: paintAtlas(), vertexColors: true, alphaTest: 0.38, side: THREE.DoubleSide });
+  const mat = new THREE.MeshLambertMaterial({ map: paintAtlas(), vertexColors: true, alphaTest: 0.25, alphaToCoverage: true, side: THREE.DoubleSide });
   mat.onBeforeCompile = sh => {
     sh.uniforms.uTime = timeUniform;
     sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;')
