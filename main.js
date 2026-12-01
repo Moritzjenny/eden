@@ -49,15 +49,49 @@ const START_Y = 1150;
 const meander = z => (180 * Math.sin(z / 900) + 60 * Math.sin(z / 370 + 1)) * smooth(0, 500, z);
 
 // fall-line profile: vertical exit cliff, then ~1:3.2 with steeper and flatter sections, then the valley floor
+// ---------------- wingsuit aerodynamics ----------------
+// Lift/drag point mass. The finger sets the wanted flight-path angle; the suit makes the lift
+// needed for it, up to its maximum. Best glide ~2.5:1, neutral ~2.35:1 at ~215 km/h.
+// Asking for a flatter path than physics allows bleeds speed until the suit stalls.
+const AERO = { a: 0.005, CD0: 0.14, k: 0.2857, CLmin: 0.1, CLmax: 1.6, VSTALL: 37, VRECOVER: 46, KP: 1.3, TURN: 2.2 };
+const cdOf = cl => AERO.CD0 + AERO.k * cl * cl;
+function aeroStep(s, pitch, bank, dt) {
+  if (s.V > 45) s.armed = true;                       // exit done, the suit is flying
+  // pull up = flatter path, push = dive; when slow the suit noses down on its own to regain speed
+  const gt = -0.40 - 0.35 * (1 - smooth(40, 58, s.V)) + (pitch >= 0 ? pitch * 0.9 : pitch * 0.6);
+  if (s.armed && s.V < AERO.VSTALL) s.stall = true;
+  if (s.stall && s.V > AERO.VRECOVER) s.stall = false;
+  const q = AERO.a * s.V * s.V, cb = Math.cos(bank);
+  let clT = (G * Math.cos(s.gam) + s.V * AERO.KP * (gt - s.gam)) / Math.max(q * cb, 1e-3);
+  clT = clamp(clT, AERO.CLmin, AERO.CLmax);
+  if (s.stall) clT = 0.25;
+  s.cl += (clT - s.cl) * Math.min(1, dt * 8);
+  const L = q * s.cl, D = q * cdOf(s.cl) * (s.stall ? 1.8 : 1);
+  s.V = Math.max(0, s.V + (-D - G * Math.sin(s.gam)) * dt);
+  s.gam = clamp(s.gam + (L * cb - G * Math.cos(s.gam)) / Math.max(s.V, 5) * dt, -1.5, 1.2);
+  return L * Math.sin(bank) * AERO.TURN / (Math.max(s.V, 8) * Math.max(Math.cos(s.gam), 0.25));   // turn rate
+}
+
+// The slope is shaped around the hands-off flight path: about 30 m below it,
+// with a vertical exit wall, rolling variation, the cliff band at the gorge exit and the valley floor.
 const PSTEP = 4, PROF = [];
 {
+  const s = { V: 9, gam: 0.2, cl: 0.5, armed: false, stall: false };
+  let y = START_Y + 0.6, z = 0.4;
+  const traj = [[0, START_Y + 0.6]];
+  while (z < 2400) { const dt = 1 / 60; aeroStep(s, 0, 0, dt); z += s.V * Math.cos(s.gam) * dt; y += s.V * Math.sin(s.gam) * dt; traj.push([z, y]); }
+  let ti = 0;
+  const trajY = zq => { while (ti < traj.length - 2 && traj[ti + 1][0] < zq) ti++; const [z0, y0] = traj[ti], [z1, y1] = traj[ti + 1]; return lerp(y0, y1, clamp((zq - z0) / (z1 - z0), 0, 1)); };
+  const aglT = zq => lerp(0.5, 46, smooth(0, 70, zq)) - 14 * smooth(300, 500, zq) + 14 * Math.sin(zq / 280) * smooth(120, 320, zq) + 5 * Math.sin(zq / 97 + 1) * smooth(120, 320, zq);
+  const base = [];
+  for (let zq = 0; zq <= 2400; zq += PSTEP) base.push(trajY(zq) - aglT(zq));
   let h = START_Y;
-  for (let z = 0; z <= Z1 + 2 * PSTEP; z += PSTEP) {
+  for (let i = 0, zq = 0; zq <= Z1 + 2 * PSTEP; i++, zq += PSTEP) {
     PROF.push(h);
-    const zz = z + PSTEP / 2;
-    const main = 1 / 3.0 + 0.045 * Math.sin(zz / 300) + 0.02 * Math.sin(zz / 117 + 2);
-    let g = zz < 10 ? 3.0 : (0.9 * (1 - smooth(20, 110, zz)) + main * smooth(20, 110, zz)) * (1 - smooth(1750, 2100, zz)) + 0.004;
-    if (zz > 1268 && zz < 1292) g += 110 / 24;   // the big cliff band where the gorge ends
+    const zz = zq + PSTEP / 2;
+    let g = i + 1 < base.length ? (base[i] - base[i + 1]) / PSTEP : 0.4;
+    g = g * (1 - smooth(1750, 2100, zz)) + 0.004;
+    if (zz > 1268 && zz < 1292) g += 110 / 24;                      // the big cliff band where the gorge ends
     h -= g * PSTEP;
   }
 }
@@ -205,7 +239,7 @@ function rawHeight(x, z, lake = true) {
   const gd = gorgeDist(x, z);
   if (gd < GW + 8) {
     const D = GD * smooth(GZ0, GZ0 + 90, z) * (1 - smooth(GZ1 + 2, GZ1 + 22, z));   // the gorge runs out at the cliff band
-    const q = (profileH(z) - D) / 45, fl = (Math.floor(q) + smooth(0.85, 1, q - Math.floor(q))) * 45;
+    const q = (profileH(z) - D) / 24, fl = (Math.floor(q) + smooth(0.8, 1, q - Math.floor(q))) * 24;
     const inside = 1 - smooth(GW - 6, GW + 6, gd);
     h = lerp(h, Math.min(h, fl + (gd / GW) ** 4 * 6), inside);
   }
@@ -803,7 +837,7 @@ function addLine(pts, type) {
 }
 {
   const pts = [];
-  for (let x = -900; x <= 700; x += 48) { const z = 1880 + 30 * Math.sin(x / 250); pts.push([meander(z) + x, z]); }
+  for (let x = -900; x <= 700; x += 48) { const z = 1420 + 30 * Math.sin(x / 250); pts.push([meander(z) + x, z]); }
   addLine(pts.filter(([x, z]) => riverDist(x, z) > 20), 'tel');
 }
 // high-voltage line diagonally across the lower slope
@@ -1323,7 +1357,7 @@ function toast(text) { toastEl.textContent = text; toastEl.classList.remove('pop
 function hint(text) { if (text) { hintEl.textContent = text; hintEl.classList.add('on'); } else hintEl.classList.remove('on'); }
 
 function resetPlayer() {
-  Object.assign(P, { armed: false, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
+  Object.assign(P, { armed: false, stall: false, cl: 0.5, gam: 0, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
     score: 0, prox: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '' });
   P.nearIds = new Set();
   P.pos.set(0, START_Y, -1.2); P.vel.set(0, 0, 0);
@@ -1356,8 +1390,8 @@ function deploy() {
   chuteBtn.style.display = 'none'; hint('');
   sfx.open();
   const kmh = P.V * 3.6;
-  if (kmh < 135 && P.gamma > -0.4) { P.flare = 500; toast('PERFEKTER FLARE! +500'); sfx.ding(); }
-  else if (kmh < 175) { P.flare = 200; toast('Guter Flare +200'); }
+  if (kmh < 150 && P.gamma > -0.5) { P.flare = 500; toast('PERFEKTER FLARE! +500'); sfx.ding(); }
+  else if (kmh < 185) { P.flare = 200; toast('Guter Flare +200'); }
   else { toast('Harte Öffnung!'); shake = 1; }
   if (agl > 45) P.open = 150;
   P.openAgl = agl;
@@ -1441,7 +1475,6 @@ function segCross(ax, az, bx, bz, cx, cz, dx, dz) {
 }
 
 // ---------------- flight physics ----------------
-const K_DRAG = 0.00065;   // neutral glide ~250 km/h
 function autopilot() {
   // used for testing (?auto): follow the valley, keep ~90 m AGL, flare & deploy near the target
   const ahead = P.pos.z > GZ0 - 300 && P.pos.z < GZ1 + 100 ? 110 : 220;
@@ -1466,31 +1499,23 @@ function autopilot() {
   const agl = P.pos.y - groundOrWater(P.pos.x, P.pos.z);
   const look = groundH(P.pos.x + Math.sin(P.h) * 80, P.pos.z + Math.cos(P.h) * 80);
   const aglAhead = P.pos.y - look;
-  let pitch = clamp((30 - Math.min(agl, aglAhead)) / 25, -0.6, 1);
+  let pitch = clamp((46 - Math.min(agl, aglAhead)) / 40, -0.6, 0.7);
+  if (!P.armed) pitch = 0;                                     // hands off during the exit
+  else pitch = Math.min(pitch, (P.V * 3.6 - 150) / 40);   // a good pilot doesn't pull when slow
   if (state === 'fly' && P.pos.z > PLAIN_Z - 260) pitch = 1;
   if (state === 'canopy') pitch = agl < 7 ? 1 : 0;
   return { roll: clamp(-diff * 2.2, -1, 1), pitch };
 }
 
 function flyStep(dt, inp) {
-  // pitch -> target flight path angle
-  const p = inp.pitch;
-  const target = -0.3217 + (p > 0 ? p * 0.55 : p * 0.45);   // neutral glide 1:3
-  if (P.V > 45) P.armed = true;                               // exit done, full flight
-  const auth = P.armed ? clamp((P.V - 20) / 30, 0, 1) : clamp((P.V - 10) / 25, 0, 1);
-  let gDot = clamp((target - P.gamma) * 2.0, -1.1, 1.1) * auth;
-  if (P.armed) { if (P.V < 34) gDot -= (34 - P.V) * 0.14; }  // below ~120 km/h the suit stalls and drops
-  else if (P.V < 22) gDot -= (22 - P.V) * 0.09;
-  P.gamma = clamp(P.gamma + gDot * dt, -1.45, 0.6);
-  // bank & turn
   P.bank += (inp.roll * 1.05 - P.bank) * Math.min(1, dt * 3.2);
-  const turn = G * Math.tan(P.bank) / Math.max(P.V, 15) * 1.45;
+  const wasStall = P.stall;
+  const turn = aeroStep(P, inp.pitch, P.bank, dt);
   P.h = wrapAngle(P.h - turn * dt);
-  // speed
-  const drag = K_DRAG * P.V * P.V * (1 + 0.55 * P.bank * P.bank + (p > 0 ? 3.5 * p * p : 0));   // pulling up costs a lot of speed
-  P.V = Math.max(0, P.V + (-G * Math.sin(P.gamma) - drag) * dt);
+  P.gamma = P.gam;
+  if (P.stall && !wasStall) { toast('STRÖMUNGSABRISS!'); shake = Math.max(shake, 0.5); }
   P.vel.set(Math.sin(P.h) * Math.cos(P.gamma), Math.sin(P.gamma), Math.cos(P.h) * Math.cos(P.gamma)).multiplyScalar(P.V);
-  P.aoa = lerp(P.aoa, 0.12 + Math.max(0, p) * 0.3, dt * 4);
+  P.aoa = lerp(P.aoa, P.stall ? 0.7 : 0.05 + (P.cl - 0.5) * 0.35, dt * 4);
 }
 
 function canopyStep(dt, inp) {
@@ -1520,7 +1545,7 @@ function step(dt) {
     pivot.position.y = 2.6 - Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) * 0.35;
     if (stateT > 0.4) {
       state = 'fly'; stateT = 0;
-      P.V = 9; P.gamma = 0.2; P.h = 0;
+      P.V = 9; P.gamma = P.gam = 0.2; P.cl = 0.5; P.h = 0;
       P.pos.set(0, START_Y + 0.6, 0.4);
       sfx.whoosh();
     }
@@ -1615,9 +1640,10 @@ function step(dt) {
     chuteBtn.style.display = P.flightT > 4 ? 'block' : 'none';
     const late = P.pos.z > PLAIN_Z - 250;
     chuteBtn.classList.toggle('urgent', late && P.V * 3.6 < 130);
-    if (late && agl < 260) hint('⬇️ Jetzt hochziehen (Flare), dann 🪂');
+    if (P.stall && !late) hint('⚠️ STRÖMUNGSABRISS – nicht ziehen!');
+    else if (late && agl < 260) hint('⬇️ Jetzt hochziehen (Flare), dann 🪂');
     else hint('');
-    if (AUTO && P.V * 3.6 < 132 && P.flightT > 5 && P.pos.z > PLAIN_Z - 400) deploy();
+    if (AUTO && P.V * 3.6 < 148 && P.flightT > 5 && P.pos.z > PLAIN_Z - 400) deploy();
   } else if (state === 'canopy') {
     if (agl < 0.4) {
       P.pos.y = g;
