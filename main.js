@@ -1516,7 +1516,7 @@ const shadowed = o => o.traverse(c => { if (c.isMesh) { c.castShadow = true; c.r
   const c = new THREE.Color(), snow = C('#eef4fb'), rock = C('#8e98b0'), low = C('#86a07c');
   for (let i = 0; i < 46; i++) {
     const a = (i / 46) * Math.PI * 2 + sr(-0.05, 0.05);
-    if (Math.cos(a) > -0.05) continue;   // downhill: open sea, no mountains
+    continue;   // no distant mountains: open sea all around
     const ahead = smooth(0.3, 0.9, Math.cos(a));   // downhill: lower and further away so the valley opens up
     const R = sr(4200, 5600) + ahead * 1500;
     const cx = Math.sin(a) * R * 0.85, cz = 1400 + Math.cos(a) * R;
