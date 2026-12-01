@@ -87,6 +87,16 @@
   #res .row { display: flex; justify-content: space-between; gap: 20px; line-height: 1.75; }
   #res .tot { border-top: 2px solid rgba(255,255,255,.4); margin-top: 6px; padding-top: 6px; font-size: 22px; }
   #endTitle { font-size: 40px; }
+  .replayScreen { justify-content: flex-end; padding-bottom: calc(26px + var(--sab)); gap: 10px;
+    background: linear-gradient(180deg, rgba(0,0,0,0) 35%, rgba(8,18,36,.78) 100%); }
+  .replayScreen #res { font-size: 13.5px; line-height: 1.35; padding: 8px 14px; background: rgba(0,0,0,.3); }
+  .replayScreen #res .row { line-height: 1.45; }
+  .replayScreen #res .tot { font-size: 19px; }
+  .btn.ghost { background: rgba(255,255,255,.18); color: #fff; box-shadow: none; font-size: 18px; padding: 12px 32px; }
+  #replayLabel { position: fixed; left: 0; right: 0; top: calc(14px + var(--sat)); text-align: center; font-size: 11.5px; letter-spacing: .5px; display: none; pointer-events: none; }
+  #replayLabel b { color: #ff5a3a; margin-right: 6px; letter-spacing: 1.5px; }
+  #pauseBtn { position: absolute; left: 14px; top: calc(62px + var(--sat)); pointer-events: auto; width: 38px; height: 38px; border-radius: 19px; border: 0;
+    background: rgba(0,0,0,.28); color: #fff; font-size: 13px; font-weight: 900; letter-spacing: -1px; }
 </style>
 </head>
 <body>
@@ -102,6 +112,7 @@
   <div id="speed" class="t"><div><b id="sSpd">0</b><span>km/h</span></div><div><b id="sAgl">0</b><span>m über Grund</span></div></div>
   <div id="toast" class="t"></div>
   <div id="hint" class="t"></div>
+  <button id="pauseBtn">❚❚</button>
 </div>
 <button id="chute">🪂 SCHIRM</button>
 <div id="stick"><div class="base"></div><div class="knob"></div></div>
@@ -119,7 +130,13 @@
   <div class="t" id="best" style="font-size:14px;opacity:.9"></div>
 </div>
 
-<div id="end" class="screen hidden">
+<div id="replayLabel" class="t"></div>
+<div id="pause" class="screen hidden replayScreen">
+  <h1 class="t" style="font-size:38px">PAUSE</h1>
+  <button class="btn" id="resume">Weiter</button>
+  <button class="btn ghost" id="restart">Neu starten</button>
+</div>
+<div id="end" class="screen hidden replayScreen">
   <h1 class="t" id="endTitle">GELANDET!</h1>
   <div id="res" class="t"></div>
   <button class="btn" id="again">Nochmal</button>

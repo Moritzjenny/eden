@@ -1516,6 +1516,7 @@ const shadowed = o => o.traverse(c => { if (c.isMesh) { c.castShadow = true; c.r
   const c = new THREE.Color(), snow = C('#eef4fb'), rock = C('#8e98b0'), low = C('#86a07c');
   for (let i = 0; i < 46; i++) {
     const a = (i / 46) * Math.PI * 2 + sr(-0.05, 0.05);
+    if (Math.cos(a) > -0.05) continue;   // downhill: open sea, no mountains
     const ahead = smooth(0.3, 0.9, Math.cos(a));   // downhill: lower and further away so the valley opens up
     const R = sr(4200, 5600) + ahead * 1500;
     const cx = Math.sin(a) * R * 0.85, cz = 1400 + Math.cos(a) * R;
@@ -1766,6 +1767,7 @@ function jump() {
   initAudio();
   for (const gt of gates) gt.done = false;
   resetPlayer();
+  stopReplay(); paused = false; REC.length = 0; EVENTS.length = 0;
   state = 'exit'; stateT = 0;
   $('menu').classList.add('hidden'); $('end').classList.add('hidden');
   hud.style.display = 'block';
@@ -1824,6 +1826,7 @@ function totalScore() {
 }
 
 function showEnd(landed) {
+  startReplay(!landed);
   hud.style.display = 'none'; vign.style.opacity = 0;
   const total = landed ? totalScore() : 0;
   if (total > best) { best = total; try { localStorage.setItem('wingsuit-best', best); } catch (e) {} }
@@ -1856,6 +1859,7 @@ function showEnd(landed) {
 const KNAPP_BONUS = { Laterne: 60, Felsblock: 100, Felsturm: 150, Kirchturm: 250, Burgturm: 200, Strommast: 150, Windrad: 150, Mast: 70, Kirche: 120, Haus: 90, Scheune: 90, Heustadel: 80, Hütte: 80, Silo: 90, Burg: 120, Baum: 25, Felsen: 30 };
 let toastCool = 0;
 function bonus(points, label, big = true) {
+  if (big) EVENTS.push({ t: P.flightT, label, pts: points });
   P.knapp += points;
   if (toastCool <= 0 || big) { toast(`${label} +${points}`); toastCool = 0.7; }
   if (big) { sfx.whoosh(); shake = Math.max(shake, 0.35); }
@@ -1981,6 +1985,7 @@ function step(dt) {
   const g = groundOrWater(P.pos.x, P.pos.z);
   const agl = P.pos.y - g;
   const overWater = isWater(P.pos.x, P.pos.z);
+  if (state === 'fly') recordSample(agl);
 
   // obstacles
   let hitOb = null;
@@ -2227,6 +2232,160 @@ function updateHud(dt) {
   vign.style.opacity = (state === 'fly' ? clamp((10 - agl) / 9, 0, 1) * 0.6 : 0).toFixed(2);
 }
 
+// ---------------- replay montage ----------------
+// Every frame of the flight is recorded; afterwards the closest passes are shown as short
+// clips, each from a randomly chosen camera (chase, side, front, helmet, fixed, ground, far, orbit),
+// in real time or slow motion. A crash is always the last clip, in slow motion.
+const REC = [], EVENTS = [];
+let paused = false;
+function recordSample(agl) {
+  REC.push({ t: P.flightT, x: P.pos.x, y: P.pos.y, z: P.pos.z, h: P.h, g: P.gamma, b: P.bank, pin: P.pin || 0, st: !!P.stall, aoa: P.aoa, agl, V: P.V });
+}
+function sampleAt(t, out) {
+  let lo = 0, hi = REC.length - 1;
+  if (t <= REC[0].t) return Object.assign(out, REC[0]);
+  if (t >= REC[hi].t) return Object.assign(out, REC[hi]);
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (REC[m].t <= t) lo = m; else hi = m; }
+  const a = REC[lo], b = REC[hi], f = (t - a.t) / Math.max(1e-6, b.t - a.t);
+  out.t = t; out.st = a.st;
+  for (const k of ['x', 'y', 'z', 'g', 'b', 'pin', 'aoa', 'agl', 'V']) out[k] = lerp(a[k], b[k], f);
+  out.h = a.h + wrapAngle(b.h - a.h) * f;
+  return out;
+}
+const CAM_MODES = ['chase', 'side', 'front', 'helmet', 'fixed', 'ground', 'far', 'orbit'];
+const MODE_NAMES = { chase: 'Verfolger', side: 'Seite', front: 'Front', helmet: 'Helm-Cam', fixed: 'Fix', ground: 'Boden-Cam', far: 'Tele', orbit: 'Orbit' };
+function buildClips(crashed) {
+  if (REC.length < 40) return [];
+  const t0 = REC[0].t, tEnd = REC[REC.length - 1].t;
+  const cands = EVENTS.map(e => ({ t: e.t, w: 2 + e.pts / 120, label: e.label }));
+  for (let i = 20; i < REC.length - 20; i += 4) {
+    const a = REC[i];
+    if (a.agl > 14) continue;
+    let isMin = true;
+    for (let k = i - 20; k <= i + 20 && isMin; k += 2) if (REC[k].agl < a.agl) isMin = false;
+    if (isMin) cands.push({ t: a.t, w: (14 - a.agl) / 3 * (a.V / 55), label: `${Math.round(a.agl * 10) / 10} m über Grund` });
+  }
+  cands.sort((a, b) => b.w - a.w);
+  const picked = [];
+  for (const c of cands) {
+    if (picked.length >= (crashed ? 4 : 5)) break;
+    if (crashed && c.t > tEnd - 4) continue;
+    if (picked.some(p => Math.abs(p.t - c.t) < 3.5)) continue;
+    picked.push(c);
+  }
+  if (picked.length < 2) for (let k = 1; k <= 3; k++) { const t = lerp(t0, tEnd, k / 4); if (!picked.some(p => Math.abs(p.t - t) < 3)) picked.push({ t, label: 'Flug' }); }
+  picked.sort((a, b) => a.t - b.t);
+  const clips = picked.map(c => ({ key: c.t, start: Math.max(t0, c.t - 1.9), end: Math.min(tEnd, c.t + 1.3), label: c.label, speed: srand() < 0.45 ? 0.4 : 1 }));
+  if (crashed) clips.push({ key: tEnd, start: Math.max(t0, tEnd - 2.6), end: tEnd, label: 'CRASH: ' + P.cause, speed: 0.3, crash: true });
+  let prev = '';
+  for (const c of clips) {
+    const pool = CAM_MODES.filter(m => m !== prev && !(c.crash && (m === 'helmet' || m === 'front')));
+    c.mode = pick(pool); prev = c.mode;
+    c.side = srand() < 0.5 ? -1 : 1; c.r = [srand(), srand(), srand()];
+  }
+  return clips;
+}
+const replay = { active: false, clips: [], i: 0, t: 0, pos: new THREE.Vector3(), blur: 0, cur: {}, fixed: new THREE.Vector3() };
+const replayLabel = $('replayLabel');
+function startReplay(crashed) {
+  replay.clips = buildClips(crashed);
+  if (!replay.clips.length) return;
+  replay.active = true; replay.i = 0;
+  beginClip();
+}
+function stopReplay() { replay.active = false; replayLabel.style.display = 'none'; camera.up.set(0, 1, 0); }
+function beginClip() {
+  const c = replay.clips[replay.i];
+  replay.t = c.start;
+  const k = sampleAt(c.key, {});
+  const fx = Math.sin(k.h), fz = Math.cos(k.h), rx = -fz, rz = fx;
+  // fixed camera positions are chosen once, around the key moment
+  if (c.mode === 'fixed') replay.fixed.set(k.x + rx * c.side * (10 + c.r[0] * 14) + fx * (25 + c.r[1] * 20), 0, k.z + rz * c.side * (10 + c.r[0] * 14) + fz * (25 + c.r[1] * 20));
+  if (c.mode === 'ground') replay.fixed.set(k.x + fx * (18 + c.r[1] * 10) + rx * c.side * 2, 0, k.z + fz * (18 + c.r[1] * 10) + rz * c.side * 2);
+  if (c.mode === 'far') replay.fixed.set(k.x + rx * c.side * (70 + c.r[0] * 50) + fx * 30, 0, k.z + rz * c.side * (70 + c.r[0] * 50) + fz * 30);
+  if (['fixed', 'ground', 'far'].includes(c.mode)) {
+    const gy = groundOrWater(replay.fixed.x, replay.fixed.z);
+    replay.fixed.y = c.mode === 'ground' ? gy + 1.4 : c.mode === 'far' ? Math.max(gy + 8, k.y + 15 + c.r[2] * 20) : Math.max(gy + 2.5, k.y + (c.r[2] - 0.3) * 8);
+  }
+  replayLabel.innerHTML = `<b>▶ REPLAY</b> ${c.label} · ${MODE_NAMES[c.mode]}${c.speed < 1 ? ' · Zeitlupe' : ''}`;
+  replayLabel.style.display = 'block';
+  camState.init = false;
+}
+function applyPose(a) {
+  rig.position.set(a.x, a.y, a.z); rig.rotation.y = a.h;
+  pivot.rotation.order = 'YXZ';
+  pivot.rotation.x = -(a.g + a.aoa); pivot.rotation.z = a.b; pivot.position.y = 0;
+  const p = a.pin, turn = a.b / 1.05;
+  const sweep = a.st ? 0.35 + Math.sin(time * 11) * 0.15 : 0.08 + (p > 0 ? p * 0.32 : p * 0.5);
+  const legSpread = 0.2 + Math.max(0, p) * 0.08 - Math.max(0, -p) * 0.06 + (a.st ? 0.08 : 0);
+  poseFlier(sweep, legSpread, turn, 0.01 * clamp(a.V / 60, 0, 1.5), false);
+  flier.head.rotation.set(-p * 0.25, -turn * 0.45, 0);
+  model.rotation.set(0, -turn * 0.12, 0);
+  canopy.visible = false;
+}
+const _rc = new THREE.Vector3(), _rl = new THREE.Vector3();
+function replayUpdate(dt) {
+  let c = replay.clips[replay.i];
+  replay.t += dt * c.speed;
+  if (replay.t >= c.end) {
+    if (c.crash) {
+      const a = REC[REC.length - 1];
+      for (let i = 0; i < 40; i++) spawn(a.x, a.y + 1, a.z, sr(-8, 8), sr(3, 12), sr(-8, 8), sr(0.8, 1.6), sr(0.3, 0.9), pick(['#8b6b4a', '#6f8f4a', '#a08a6a', SUIT, WING]));
+      shake = 0.8;
+    }
+    replay.i = (replay.i + 1) % replay.clips.length;
+    beginClip();
+    c = replay.clips[replay.i];
+  }
+  const a = sampleAt(replay.t, replay.cur);
+  applyPose(a);
+  replay.pos.set(a.x, a.y, a.z);
+  const cg = Math.cos(a.g), fx = Math.sin(a.h) * cg, fy = Math.sin(a.g), fz = Math.cos(a.h) * cg, rx = -Math.cos(a.h), rz = Math.sin(a.h);
+  const u = (replay.t - c.start) / Math.max(0.01, c.end - c.start);
+  let fov = 55, roll = 0;
+  _rl.set(a.x, a.y + 0.3, a.z);
+  switch (c.mode) {
+    case 'chase': _rc.set(a.x - fx * 6, a.y - fy * 6 + 2.2, a.z - fz * 6); _rl.set(a.x + fx * 12, a.y + fy * 12, a.z + fz * 12); fov = 70; break;
+    case 'side': _rc.set(a.x + rx * c.side * 6 - fx * (1 + u * 2), a.y + 1.2, a.z + rz * c.side * 6 - fz * (1 + u * 2)); fov = 60; break;
+    case 'front': _rc.set(a.x + fx * 7 + rx * c.side * 1.5, a.y + fy * 7 + 0.9, a.z + fz * 7 + rz * c.side * 1.5); fov = 62; break;
+    case 'helmet': _rc.set(a.x + fx * 1.75, a.y + fy * 1.75 + 0.35, a.z + fz * 1.75); _rl.set(a.x + fx * 40, a.y + fy * 40 + 0.5, a.z + fz * 40); fov = 82; roll = a.b * 0.8; break;
+    case 'orbit': { const ang = a.h + Math.PI * (0.25 + u * 0.9) * c.side; _rc.set(a.x + Math.sin(ang) * 8, a.y + 2.5, a.z + Math.cos(ang) * 8); fov = 58; break; }
+    case 'far': _rc.copy(replay.fixed); fov = 18; break;
+    case 'ground': _rc.copy(replay.fixed); fov = 75; break;
+    default: _rc.copy(replay.fixed); fov = 45;
+  }
+  _rc.y = Math.max(_rc.y, groundOrWater(_rc.x, _rc.z) + 1.2);
+  camera.position.copy(_rc);
+  if (shake > 0) { camera.position.x += sr(-1, 1) * shake * 0.4; camera.position.y += sr(-1, 1) * shake * 0.4; shake = Math.max(0, shake - dt * 1.5); }
+  camera.up.set(0, 1, 0);
+  camera.lookAt(_rl);
+  if (roll) camera.rotateZ(-roll);
+  camera.fov = fov; camera.updateProjectionMatrix();
+  camera.userData.sky.position.copy(camera.position);
+  replay.blur = c.speed < 1 ? 0 : (c.mode === 'chase' || c.mode === 'helmet' ? 0.6 : 0.15) * clamp((a.V * 3.6 - 120) / 160, 0, 1);
+}
+// pause during the flight: shows the montage of the flight so far
+function pauseGame() {
+  if (state !== 'fly' || paused) return;
+  paused = true;
+  hud.style.display = 'none'; chuteBtn.style.display = 'none';
+  $('pause').classList.remove('hidden');
+  startReplay(false);
+}
+function resumeGame() {
+  if (!paused) return;
+  stopReplay();
+  paused = false;
+  $('pause').classList.add('hidden');
+  hud.style.display = 'block';
+  camState.init = false; camState.h = undefined;
+  last = performance.now();
+}
+$('pauseBtn').addEventListener('click', e => { e.stopPropagation(); pauseGame(); });
+$('resume').addEventListener('click', resumeGame);
+$('restart').addEventListener('click', () => { paused = false; $('pause').classList.add('hidden'); jump(); });
+window.addEventListener('keydown', e => { if (e.key === 'p' || e.key === 'Escape') paused ? resumeGame() : pauseGame(); });
+
 // ---------------- main loop ----------------
 let last = performance.now();
 let sprayT = 0;
@@ -2236,10 +2395,10 @@ function frame(now) {
   last = now; time += dt;
   toastCool -= dt;
 
-  if (!window.__pause) step(dt);
-  updateFlierVisual(dt);
-  updateCamera(dt);
-  if (state !== 'menu') updateHud(dt);
+  if (!window.__pause && !paused) step(dt);
+  if (replay.active) replayUpdate(dt);
+  else { updateFlierVisual(dt); updateCamera(dt); }
+  if (state !== 'menu' && !paused) updateHud(dt);
   updateParticles(dt);
 
   const flyIntensity = state === 'fly' ? clamp((P.V - 35) / 35, 0, 1) * 0.7 + clamp((40 - (P.pos.y - groundOrWater(P.pos.x, P.pos.z))) / 40, 0, 1) * 0.5 : 0;
@@ -2264,7 +2423,7 @@ function frame(now) {
 
   if (ac) {
     const t = ac.currentTime;
-    const v = state === 'fly' ? P.V : state === 'canopy' ? P.V * 0.6 : 0;
+    const v = replay.active ? (replay.cur.V || 0) * 0.7 : paused ? 0 : state === 'fly' ? P.V : state === 'canopy' ? P.V * 0.6 : 0;
     windFilter.frequency.setTargetAtTime(250 + v * 18, t, 0.1);
     windGain.gain.setTargetAtTime(Math.min(0.9, v * 0.008 + flyIntensity * 0.35), t, 0.1);
   }
@@ -2274,9 +2433,9 @@ function frame(now) {
 
   camera.userData.sky.position.copy(camera.position);
   camera.userData.sky.material.uniforms.uTime.value = time;
-  _proj.copy(P.pos).project(camera);
+  _proj.copy(replay.active ? replay.pos : P.pos).project(camera);
   const blur = state === 'fly' && !camOverride ? clamp((P.V * 3.6 - 120) / 160, 0, 1) * (0.55 + 0.45 * clamp((30 - (P.pos.y - groundOrWater(P.pos.x, P.pos.z))) / 25, 0, 1)) : 0;
-  post.render(scene, camera, { blur, time, center: _ctr.set(_proj.x * 0.5 + 0.5, _proj.y * 0.5 + 0.5), exposure: 1.0 });
+  post.render(scene, camera, { blur: replay.active ? replay.blur : blur, time, center: _ctr.set(_proj.x * 0.5 + 0.5, _proj.y * 0.5 + 0.5), exposure: 1.0 });
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
