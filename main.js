@@ -42,7 +42,7 @@ function fbm(x, z, oct = 4) {
 // A wide mountainside that falls away at roughly the wingsuit's glide angle (about 1:3):
 // exit cliff at the top, alpine meadows, forests, pastures with fences, telephone and power
 // lines, a hamlet with a church, and a valley floor with lake, village and landing field.
-const X0 = -1600, X1 = 1600, Z0 = -512, Z1 = 4480, CS = 16;
+const X0 = -1600, X1 = 1600, Z0 = -512, Z1 = 3264, CS = 16;
 const NX = (X1 - X0) / CS, NZ = (Z1 - Z0) / CS;
 const START_Y = 1150;
 
@@ -55,9 +55,8 @@ const PSTEP = 4, PROF = [];
   for (let z = 0; z <= Z1 + 2 * PSTEP; z += PSTEP) {
     PROF.push(h);
     const zz = z + PSTEP / 2;
-    const g = zz < 70
-      ? 4.2 * (1 - smooth(35, 70, zz)) + 0.31 * smooth(35, 70, zz)
-      : (1 / 3.2 + 0.07 * Math.sin(zz / 330) + 0.035 * Math.sin(zz / 127 + 2)) * (1 - smooth(3000, 3380, zz)) + 0.004;
+    const main = 1 / 3.0 + 0.045 * Math.sin(zz / 300) + 0.02 * Math.sin(zz / 117 + 2);
+    const g = zz < 10 ? 3.0 : (0.9 * (1 - smooth(20, 110, zz)) + main * smooth(20, 110, zz)) * (1 - smooth(1750, 2100, zz)) + 0.004;
     h -= g * PSTEP;
   }
 }
@@ -67,20 +66,20 @@ function profileH(z) {
   const i = clamp(z / PSTEP, 0, PROF.length - 2), i0 = Math.floor(i);
   return lerp(PROF[i0], PROF[i0 + 1], i - i0);
 }
-const PLAIN_Z = 3300;
+const PLAIN_Z = 2050;
 
-const TZ = 3480, TX = meander(TZ) - 30;            // landing field
-const VX = TX - 300, VZ = 3730;                    // village on the valley floor
-const LZ = 3780, LX = meander(LZ) + 430, LR = 110; // lake
-const HZ = 1780, HX = meander(HZ) - 140;           // hamlet with church on the slope
+const TZ = 2260, TX = meander(TZ) - 30;            // landing field
+const VX = TX - 300, VZ = 2510;                    // village on the valley floor
+const LZ = 2560, LX = meander(LZ) + 430, LR = 110; // lake
+const HZ = 1160, HX = meander(HZ) - 140;           // hamlet with church on the slope
 let WATER_Y = 0;
-const RIVER_Z0 = 700, RIVER_Z1 = LZ - 50;
+const RIVER_Z0 = 450, RIVER_Z1 = LZ - 50;
 const riverX = z => lerp(meander(z) + 400 + 55 * Math.sin(z / 260), LX, smooth(LZ - 450, LZ - 40, z));
-const FARMS = [[TX + 260, 3380], [TX - 520, 3480], [TX + 120, 4060], [TX - 380, 4110], [TX + 560, 3960]];
-const SLOPE_FARMS = [[HX + 260, HZ + 380], [HX - 330, HZ - 260], [meander(2700) + 150, 2700], [meander(1150) - 380, 1150]];
-const CASTLE = { x: meander(1350) - 650, z: 1350 };
-const ARCH = { x: meander(640) + 130, z: 640 };
-const BRIDGE_Z = 2240;
+const FARMS = [[TX + 260, TZ - 100], [TX - 520, TZ], [TX + 120, TZ + 560], [TX - 380, TZ + 610], [TX + 560, TZ + 470]];
+const SLOPE_FARMS = [[HX + 260, HZ + 300], [HX - 330, HZ - 240], [meander(1750) + 150, 1750], [meander(700) - 380, 700]];
+const CASTLE = { x: meander(880) - 650, z: 880 };
+const ARCH = { x: meander(420) + 130, z: 420 };
+const BRIDGE_Z = 1480;
 
 // serpentine road from the village up to the hamlet
 const SERP = [[VX, VZ]];
@@ -135,11 +134,11 @@ function rawHeight(x, z, lake = true) {
   // broad bowl: the fall line is lowest, the sides rise gently and climb into ridges at the edges
   h += (dx / 1000) ** 2 * 150 + Math.max(0, Math.abs(dx) - 950) * 0.55 * (1 - plain * 0.5);
   // long ribs and gullies running down the fall line
-  h += (fbm(x * 0.0045, z * 0.0014) * 55 + fbm(x * 0.011 + 5, z * 0.004) * 16) * calm * (1 - 0.85 * plain);
+  h += (fbm(x * 0.0045, z * 0.0014) * 32 + fbm(x * 0.011 + 5, z * 0.004) * 10) * calm * (1 - 0.85 * plain);
   // the castle ridge on the left
-  h += 95 * Math.exp(-(((dx + 650) / 170) ** 2)) * smooth(400, 1000, z) * (1 - smooth(2500, 3200, z));
+  h += 95 * Math.exp(-(((dx + 650) / 170) ** 2)) * smooth(250, 650, z) * (1 - smooth(1500, 2000, z));
   // rollovers across the slope
-  h += Math.sin(z / 190 + fbm(x * 0.003, z * 0.003) * 3) * 9 * calm * (1 - plain);
+  h += Math.sin(z / 190 + fbm(x * 0.003, z * 0.003) * 3) * 6 * calm * (1 - plain);
   // small detail
   h += fbm(x * 0.03 + 31, z * 0.03 - 7, 2) * 3.5 * calm;
   // stream gorge
@@ -193,7 +192,7 @@ const isWater = (x, z) => groundH(x, z) < waterAt(x, z);
 // fenced pastures on the open slopes
 const pastures = [];
 for (let i = 0; i < 6000 && pastures.length < 36; i++) {
-  const z = sr(450, PLAIN_Z + 700), x = meander(z) + sr(-950, 950);
+  const z = sr(250, PLAIN_Z + 600), x = meander(z) + sr(-950, 950);
   if (Math.hypot(x, z) < 250 || slopeAt(x, z) > 0.55 || forestDens(x, z) > 0.04) continue;
   if (Math.hypot(x - TX, z - TZ) < 140 || Math.hypot(x - VX, z - VZ) < 170 || Math.hypot(x - LX, z - LZ) < LR + 60 || riverDist(x, z) < 45 || roadDist(x, z) < 22) continue;
   const w = sr(55, 135), d = sr(55, 135), rot = sr(0, Math.PI), r = Math.hypot(w, d) / 2;
@@ -556,13 +555,13 @@ for (const [fx, fz] of [...FARMS, ...SLOPE_FARMS]) {
 }
 // alpine huts up high
 for (let i = 0, tries = 0; i < 7 && tries < 500; tries++) {
-  const z = sr(300, 1000), x = meander(z) + sr(-700, 700);
+  const z = sr(200, 650), x = meander(z) + sr(-700, 700);
   if (Math.hypot(x, z) < 200 || slopeAt(x, z) > 0.45 || roadDist(x, z) < 15 || houses.some(h => Math.hypot(h.x - x, h.z - z) < 60)) continue;
   addHouse(x, z, sr(7, 10), sr(6, 8), 3.5, sr(0, 3), '#9d8f7c', '#5d5650', null, 'Hütte'); i++;
 }
 // hay barns scattered on the meadows
 for (let i = 0, tries = 0; i < 55 && tries < 3000; tries++) {
-  const z = sr(500, PLAIN_Z + 500), x = meander(z) + sr(-900, 900);
+  const z = sr(250, PLAIN_Z + 500), x = meander(z) + sr(-900, 900);
   if (forestDens(x, z) > 0.04 || slopeAt(x, z) > 0.5 || nearSpecial(x, z) || roadDist(x, z) < 12 || riverDist(x, z) < 30 || (inPlain(x, z) && fieldId(x, z) >= 0)) continue;
   if (houses.some(h => Math.hypot(h.x - x, h.z - z) < 40)) continue;
   addHouse(x, z, sr(5.5, 7), sr(4.5, 6), sr(3, 4), sr(0, 3), '#8b5a33', '#6e6a66', null, 'Heustadel'); i++;
@@ -615,7 +614,7 @@ for (const [fx, fz] of FARMS) {
 }
 // wind turbines on the valley floor
 const rotors = [];
-for (const [x, z] of [[TX + 720, 3700], [TX + 780, 4000], [TX - 780, 3880]]) {
+for (const [x, z] of [[TX + 720, TZ + 220], [TX + 780, TZ + 520], [TX - 780, TZ + 400]]) {
   const y = groundH(x, z);
   const white = new THREE.MeshLambertMaterial({ color: '#f4f6f8', flatShading: true });
   const g = new THREE.Group(); g.position.set(x, y, z);
@@ -674,18 +673,18 @@ function addLine(pts, type) {
 // across the open slope
 {
   const pts = [];
-  for (let x = -950; x <= 950; x += 50) { const z = 1080 + 40 * Math.sin(x / 300); pts.push([meander(z) + x, z]); }
+  for (let x = -950; x <= 950; x += 50) { const z = 700 + 40 * Math.sin(x / 300); pts.push([meander(z) + x, z]); }
   addLine(pts.filter(([x, z]) => riverDist(x, z) > 20), 'tel');
 }
 {
   const pts = [];
-  for (let x = -900; x <= 700; x += 48) { const z = 2930 + 30 * Math.sin(x / 250); pts.push([meander(z) + x, z]); }
+  for (let x = -900; x <= 700; x += 48) { const z = 1880 + 30 * Math.sin(x / 250); pts.push([meander(z) + x, z]); }
   addLine(pts.filter(([x, z]) => riverDist(x, z) > 20), 'tel');
 }
 // high-voltage line diagonally across the lower slope
 {
   const pts = [];
-  for (let t = 0; t <= 1.0001; t += 1 / 13) { const z = lerp(2380, 2780, t); pts.push([meander(z) + lerp(-1150, 1150, t), z]); }
+  for (let t = 0; t <= 1.0001; t += 1 / 13) { const z = lerp(1500, 1720, t); pts.push([meander(z) + lerp(-1150, 1150, t), z]); }
   addLine(pts.filter(([x, z]) => riverDist(x, z) > 30), 'hv');
 }
 {
@@ -936,7 +935,7 @@ const shadowed = o => o.traverse(c => { if (c.isMesh) { c.castShadow = true; c.r
 {
   const parts = [];
   for (let i = 0; i < 50; i++) {
-    const z = sr(-300, 4300);
+    const z = sr(-300, 3100);
     const low = srand() < 0.35;
     const x = meander(z) + (srand() < 0.5 ? -1 : 1) * (low ? sr(1000, 1500) : sr(0, 1500));
     const y = low ? profileH(Math.max(0, z)) + sr(250, 400) : sr(1300, 1750);
@@ -957,7 +956,7 @@ const shadowed = o => o.traverse(c => { if (c.isMesh) { c.castShadow = true; c.r
     const a = (i / 46) * Math.PI * 2 + sr(-0.05, 0.05);
     const ahead = smooth(0.3, 0.9, Math.cos(a));   // downhill: lower and further away so the valley opens up
     const R = sr(4200, 5600) + ahead * 1500;
-    const cx = Math.sin(a) * R * 0.85, cz = 2000 + Math.cos(a) * R;
+    const cx = Math.sin(a) * R * 0.85, cz = 1400 + Math.cos(a) * R;
     const r = sr(900, 1500), hgt = sr(1500, 3000) * (1 - 0.45 * ahead);
     const g = new THREE.ConeGeometry(r, hgt, 9, 5).toNonIndexed();
     const p = g.attributes.position;
@@ -1218,7 +1217,7 @@ function jump() {
   state = 'exit'; stateT = 0;
   $('menu').classList.add('hidden'); $('end').classList.add('hidden');
   hud.style.display = 'block';
-  camState.init = false;
+  camState.init = false; camState.h = undefined;
 }
 $('go').addEventListener('click', jump);
 $('again').addEventListener('click', jump);
@@ -1317,7 +1316,7 @@ function segCross(ax, az, bx, bz, cx, cz, dx, dz) {
 }
 
 // ---------------- flight physics ----------------
-const K_DRAG = 0.00134;
+const K_DRAG = 0.00065;   // neutral glide ~250 km/h
 function autopilot() {
   // used for testing (?auto): follow the valley, keep ~90 m AGL, flare & deploy near the target
   const ahead = 260;
@@ -1328,8 +1327,8 @@ function autopilot() {
   const agl = P.pos.y - groundOrWater(P.pos.x, P.pos.z);
   const look = groundH(P.pos.x + Math.sin(P.h) * 80, P.pos.z + Math.cos(P.h) * 80);
   const aglAhead = P.pos.y - look;
-  let pitch = clamp((90 - Math.min(agl, aglAhead)) / 60, -0.6, 1);
-  if (state === 'fly' && dTarget < agl * 2 + 300) pitch = 1;
+  let pitch = clamp((30 - Math.min(agl, aglAhead)) / 25, -0.6, 1);
+  if (state === 'fly' && P.pos.z > PLAIN_Z - 260) pitch = 1;
   if (state === 'canopy') pitch = agl < 7 ? 1 : 0;
   return { roll: clamp(-diff * 2.2, -1, 1), pitch };
 }
@@ -1337,14 +1336,14 @@ function autopilot() {
 function flyStep(dt, inp) {
   // pitch -> target flight path angle
   const p = inp.pitch;
-  const target = -0.3217 + (p > 0 ? p * 0.75 : p * 0.62);   // neutral glide 1:3
+  const target = -0.3217 + (p > 0 ? p * 0.75 : p * 0.45);   // neutral glide 1:3
   const auth = clamp((P.V - 10) / 25, 0, 1);
   let gDot = clamp((target - P.gamma) * 2.0, -1.1, 1.1) * auth;
   if (P.V < 22) gDot -= (22 - P.V) * 0.09;                    // stall: nose drops
   P.gamma = clamp(P.gamma + gDot * dt, -1.45, 0.6);
   // bank & turn
   P.bank += (inp.roll * 1.05 - P.bank) * Math.min(1, dt * 3.2);
-  const turn = G * Math.tan(P.bank) / Math.max(P.V, 15) * 0.95;
+  const turn = G * Math.tan(P.bank) / Math.max(P.V, 15) * 1.45;
   P.h = wrapAngle(P.h - turn * dt);
   // speed
   const drag = K_DRAG * P.V * P.V * (1 + 0.55 * P.bank * P.bank + (p > 0 ? 0.5 * p : 0));
@@ -1380,7 +1379,7 @@ function step(dt) {
     pivot.position.y = 2.6 - Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) * 0.35;
     if (stateT > 0.4) {
       state = 'fly'; stateT = 0;
-      P.V = 6.5; P.gamma = 0.35; P.h = 0;
+      P.V = 9; P.gamma = 0.2; P.h = 0;
       P.pos.set(0, START_Y + 0.6, 0.4);
       sfx.whoosh();
     }
@@ -1473,12 +1472,11 @@ function step(dt) {
     } else P.lowT = 0;
     // UI prompts
     chuteBtn.style.display = P.flightT > 4 ? 'block' : 'none';
-    const late = P.pos.z > 2950;
-    chuteBtn.classList.toggle('urgent', late && agl < 200);
-    if (late && agl < 110) hint('⚠️ ZU TIEF – SCHIRM ZIEHEN!');
-    else if (late && agl < 330) hint('⬇️ Hochziehen (Flare) & dann 🪂');
+    const late = P.pos.z > PLAIN_Z - 250;
+    chuteBtn.classList.toggle('urgent', late && P.V * 3.6 < 130);
+    if (late && agl < 260) hint('⬇️ Jetzt hochziehen (Flare), dann 🪂');
     else hint('');
-    if (AUTO && (P.V * 3.6 < 110 || agl < 60) && P.flightT > 5 && Math.hypot(P.pos.x - TX, P.pos.z - TZ) < agl * 2 + 320) deploy();
+    if (AUTO && P.V * 3.6 < 110 && P.flightT > 5 && P.pos.z > PLAIN_Z - 400) deploy();
   } else if (state === 'canopy') {
     if (agl < 0.4) {
       P.pos.y = g;
@@ -1535,15 +1533,22 @@ function updateCamera(dt) {
     want = _v.set(Math.sin(a) * 6 - 3, START_Y + 6, -Math.cos(a) * 6 - 10);
     look = _w.set(0, START_Y - 170, 420);
     k = 3;
-  } else if (state === 'fly' || state === 'canopy') {
+  } else if (state === 'fly') {
+    // camera rides close behind the flier: only its direction is smoothed, so the flier never runs away
+    if (camState.h === undefined) { camState.h = P.h; camState.g = P.gamma; }
+    camState.h += wrapAngle(P.h - camState.h) * (1 - Math.exp(-dt * 6));
+    camState.g = lerp(camState.g, Math.max(P.gamma, -0.9), 1 - Math.exp(-dt * 4));
+    const ch = Math.cos(camState.g);
+    const dx = Math.sin(camState.h) * ch, dy = Math.sin(camState.g), dz = Math.cos(camState.h) * ch;
+    const back = 8 + P.V * 0.035;
+    want = _v.set(P.pos.x - dx * back, P.pos.y - dy * back + 2.2, P.pos.z - dz * back);
+    look = _w.set(P.pos.x + dx * 20, P.pos.y + dy * 20 + 0.8, P.pos.z + dz * 20);
+    k = 22;
+  } else if (state === 'canopy') {
     const fx = Math.sin(P.h), fz = Math.cos(P.h);
-    const isFly = state === 'fly';
-    const back = isFly ? 9 + P.V * 0.06 : 17;
-    const up = isFly ? 2.6 - Math.sin(P.gamma) * 4 : 5;
-    want = _v.set(P.pos.x - fx * back, P.pos.y + up, P.pos.z - fz * back);
-    const ahead = isFly ? 25 : 22;
-    look = _w.set(P.pos.x + fx * ahead, P.pos.y + (isFly ? Math.sin(P.gamma) * ahead * 0.7 : -8), P.pos.z + fz * ahead);
-    k = isFly ? 6 : 3;
+    want = _v.set(P.pos.x - fx * 17, P.pos.y + 5, P.pos.z - fz * 17);
+    look = _w.set(P.pos.x + fx * 22, P.pos.y - 8, P.pos.z + fz * 22);
+    k = 3;
   } else {
     const a = time * 0.3;
     want = _v.set(P.pos.x + Math.sin(a) * 14, P.pos.y + 6, P.pos.z + Math.cos(a) * 14);
@@ -1556,6 +1561,18 @@ function updateCamera(dt) {
   const gmin = groundOrWater(camState.pos.x, camState.pos.z) + 1.5;
   if (camState.pos.y < gmin) camState.pos.y = gmin;
   camera.position.copy(camState.pos);
+  // keep the flier in sight: if terrain sits between camera and flier, lift the camera
+  if (state === 'fly' || state === 'canopy') {
+    let need = 0;
+    for (let k2 = 1; k2 < 8; k2++) {
+      const t = k2 / 8;
+      const x = lerp(camera.position.x, P.pos.x, t), z = lerp(camera.position.z, P.pos.z, t), y = lerp(camera.position.y, P.pos.y, t);
+      const block = groundOrWater(x, z) + 1.2 - y;
+      if (block > 0) need = Math.max(need, block / (1 - t));
+    }
+    camState.lift = need > (camState.lift || 0) ? need : lerp(camState.lift || 0, need, 1 - Math.exp(-dt * 2));
+    camera.position.y += camState.lift;
+  } else camState.lift = 0;
   if (shake > 0) {
     camera.position.x += sr(-1, 1) * shake * 0.5; camera.position.y += sr(-1, 1) * shake * 0.5;
     shake = Math.max(0, shake - dt * 1.5);
@@ -1584,7 +1601,7 @@ function updateHud(dt) {
   navI.style.transform = `rotate(${-bearing}rad)`;
   const d = Math.hypot(dx, dz);
   navS.textContent = d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m';
-  const prox = state === 'fly' ? clamp((35 - agl) / 30, 0, 1) : 0;
+  const prox = state === 'fly' ? clamp((18 - agl) / 16, 0, 1) : 0;
   vign.style.opacity = prox.toFixed(2);
 }
 
