@@ -42,7 +42,7 @@ function fbm(x, z, oct = 4) {
 // A wide mountainside that falls away at roughly the wingsuit's glide angle (about 1:3):
 // exit cliff at the top, alpine meadows, forests, pastures with fences, telephone and power
 // lines, a hamlet with a church, and a valley floor with lake, village and landing field.
-const X0 = -1600, X1 = 1600, Z0 = -512, Z1 = 3264, CS = 16;
+const X0 = -1296, X1 = 1296, Z0 = -516, Z1 = 3264, CS = 12;
 const NX = (X1 - X0) / CS, NZ = (Z1 - Z0) / CS;
 const START_Y = 1150;
 
@@ -73,12 +73,29 @@ const VX = TX - 300, VZ = 2510;                    // village on the valley floo
 const LZ = 2560, LX = meander(LZ) + 430, LR = 110; // lake
 const HZ = 1160, HX = meander(HZ) - 140;           // hamlet with church on the slope
 let WATER_Y = 0;
-const RIVER_Z0 = 450, RIVER_Z1 = LZ - 50;
-const riverX = z => lerp(meander(z) + 400 + 55 * Math.sin(z / 260), LX, smooth(LZ - 450, LZ - 40, z));
+// a winding slot gorge with a stepped floor (waterfalls), cutting through the rock fin
+const GZ0 = 380, GZ1 = 1260, GW = 30, GD = 55;
+const gorgeX = z => meander(z) + 90 + 40 * Math.sin(z / 170);
+const gorgeDist = (x, z) => z > GZ0 - 30 && z < GZ1 + 30 ? Math.abs(x - gorgeX(z)) : Infinity;
+// a rock fin across the whole slope: through the gorge or the notch, or a hard pull-up
+const RIDGE_Z = 1000, RIDGE_H = 160;
+const ridgeZ = x => RIDGE_Z + 30 * Math.sin(x / 210);
+const NOTCH_X = meander(RIDGE_Z) - 300;
+const RIVER_Z0 = GZ0 + 60, RIVER_Z1 = LZ - 50;
+const riverX = z => z < GZ1 ? gorgeX(z) : lerp(gorgeX(z), LX, smooth(GZ1, LZ - 40, z));
+// cliff steps: sudden drop, then a flatter run-out
+const CLIFFS = [
+  { z: 1660, x: riverX(1660), w: 280, drop: 38 },
+  { z: 560, x: meander(560) - 460, w: 230, drop: 32 },
+  { z: 1380, x: meander(1380) - 380, w: 210, drop: 30 },
+  { z: 1820, x: meander(1820) + 480, w: 230, drop: 34 },
+];
+// where the test autopilot flies: through the gorge
+const autoPathX = z => lerp(lerp(meander(z), gorgeX(z), smooth(GZ0 - 260, GZ0 - 40, z)), meander(z), smooth(GZ1 - 20, GZ1 + 220, z));
 const FARMS = [[TX + 260, TZ - 100], [TX - 520, TZ], [TX + 120, TZ + 560], [TX - 380, TZ + 610], [TX + 560, TZ + 470]];
-const SLOPE_FARMS = [[HX + 260, HZ + 300], [HX - 330, HZ - 240], [meander(1750) + 150, 1750], [meander(700) - 380, 700]];
+const SLOPE_FARMS = [[HX + 260, HZ + 300], [HX - 330, HZ + 200], [meander(1750) + 150, 1750], [meander(700) - 380, 700]];
 const CASTLE = { x: meander(880) - 650, z: 880 };
-const ARCH = { x: meander(420) + 130, z: 420 };
+const ARCH = { x: meander(450) - 170, z: 450 };
 const BRIDGE_Z = 1480;
 
 // serpentine road from the village up to the hamlet
@@ -97,7 +114,7 @@ const ROADS = [
   [[VX, VZ], [TX - 380, 4110]],
   [[TX + 260, 3380], [TX + 560, 3960]],
   [[HX, HZ], [HX + 260, HZ + 380], [BX - 75, BRIDGE_Z], [BX + 75, BRIDGE_Z], [BX + 230, BRIDGE_Z + 90]],
-  [[HX, HZ], [HX - 330, HZ - 260]],
+  [[HX, HZ], [HX - 330, HZ + 200]],
 ];
 
 function distSeg(px, pz, ax, az, bx, bz) {
@@ -141,9 +158,25 @@ function rawHeight(x, z, lake = true) {
   h += Math.sin(z / 190 + fbm(x * 0.003, z * 0.003) * 3) * 6 * calm * (1 - plain);
   // small detail
   h += fbm(x * 0.03 + 31, z * 0.03 - 7, 2) * 3.5 * calm;
-  // stream gorge
+  // cliff steps
+  for (const c of CLIFFS) {
+    const m2 = 1 - smooth(c.w * 0.7, c.w, Math.abs(x - c.x));
+    if (m2 > 0) h += m2 * c.drop * (smooth(c.z + 5, c.z + 330, z) - smooth(c.z - 5, c.z + 5, z));
+  }
+  // rock fin across the slope, with a notch
+  const fz = (z - ridgeZ(x)) / 24;
+  if (Math.abs(fz) < 4) h += RIDGE_H * Math.exp(-fz * fz) * smooth(26, 58, Math.abs(x - NOTCH_X)) * (0.85 + 0.15 * fbm(x * 0.02, z * 0.02)) * smooth(-1300, -1150, x) * (1 - smooth(1150, 1300, x));
+  // the gorge: steep walls, floor coming down in steps
+  const gd = gorgeDist(x, z);
+  if (gd < GW + 8) {
+    const D = GD * smooth(GZ0, GZ0 + 90, z) * (1 - smooth(GZ1 - 90, GZ1, z));
+    const q = (profileH(z) - D) / 45, fl = (Math.floor(q) + smooth(0.85, 1, q - Math.floor(q))) * 45;
+    const inside = 1 - smooth(GW - 6, GW + 6, gd);
+    h = lerp(h, Math.min(h, fl + (gd / GW) ** 4 * 6), inside);
+  }
+  // shallow stream bed below the gorge
   const dr = riverDist(x, z);
-  if (dr < 40) h -= 14 * (1 - smooth(8, 34, dr)) * smooth(RIVER_Z0 - 40, RIVER_Z0 + 100, z);
+  if (dr < 40 && z > GZ1 - 30) h -= 14 * (1 - smooth(8, 34, dr)) * smooth(GZ1 - 30, GZ1 + 60, z);
   if (!lake) return h;
   const lr = Math.hypot(x - LX, z - LZ);
   h -= 16 * (1 - smooth(LR * 0.55, LR + 35, lr));
@@ -193,7 +226,7 @@ const isWater = (x, z) => groundH(x, z) < waterAt(x, z);
 const pastures = [];
 for (let i = 0; i < 6000 && pastures.length < 36; i++) {
   const z = sr(250, PLAIN_Z + 600), x = meander(z) + sr(-950, 950);
-  if (Math.hypot(x, z) < 250 || slopeAt(x, z) > 0.55 || forestDens(x, z) > 0.04) continue;
+  if (Math.hypot(x, z) < 250 || slopeAt(x, z) > 0.55 || forestDens(x, z) > 0.04 || gorgeDist(x, z) < 70 || Math.abs(z - ridgeZ(x)) < 90) continue;
   if (Math.hypot(x - TX, z - TZ) < 140 || Math.hypot(x - VX, z - VZ) < 170 || Math.hypot(x - LX, z - LZ) < LR + 60 || riverDist(x, z) < 45 || roadDist(x, z) < 22) continue;
   const w = sr(55, 135), d = sr(55, 135), rot = sr(0, Math.PI), r = Math.hypot(w, d) / 2;
   if (pastures.some(p => Math.hypot(p.x - x, p.z - z) < p.r + r + 12)) continue;
@@ -461,10 +494,11 @@ const leafGeo = mergeColored([
   [new THREE.IcosahedronGeometry(2.2, 0).translate(1.4, 7.4, 0.6), '#8cc63c'],
 ]);
 const pines = [], leafs = [], rocks = [];
+const instTreesLater = [];
 for (let i = 0; i < 160000 && pines.length + leafs.length < 11000; i++) {
   const x = sr(X0 + 40, X1 - 40), z = sr(Z0 + 40, Z1 - 40);
   if (Math.hypot(x, z) < 90) continue;
-  if (riverDist(x, z) < 22 || Math.hypot(x - ARCH.x, z - ARCH.z) < 55 || Math.hypot(x - CASTLE.x, z - CASTLE.z) < 45) continue;
+  if (riverDist(x, z) < 22 || gorgeDist(x, z) < GW + 4 || Math.hypot(x - ARCH.x, z - ARCH.z) < 55 || Math.hypot(x - CASTLE.x, z - CASTLE.z) < 45) continue;
   if (nearSpecial(x, z) || roadDist(x, z) < 9 || inPasture(x, z, 4)) continue;
   const h = groundH(x, z);
   if (inLake(x, z) && h < WATER_Y + 3) continue;
@@ -482,13 +516,67 @@ for (let i = 0; i < 160000 && pines.length + leafs.length < 11000; i++) {
     else if (srand() < 0.035) (srand() < 0.7 || h > 700 ? pines : leafs).push({ x, y: h, z, s: sr(0.8, 1.5), r: srand() * 6 });
   }
 }
-for (let i = 0; i < 30000 && rocks.length < 1300; i++) {
+// boulder fields ("rock gardens") and scattered rocks
+const rockGarden = (x, z) => fbm(x * 0.006 - 70, z * 0.006 + 40);
+for (let i = 0; i < 60000 && rocks.length < 2200; i++) {
   const x = sr(X0 + 60, X1 - 60), z = sr(Z0 + 60, Z1 - 60);
-  if (Math.hypot(x, z) < 60 || inPlain(x, z) || riverDist(x, z) < 18 || inPasture(x, z, 3) || roadDist(x, z) < 8) continue;
+  if (Math.hypot(x, z) < 60 || inPlain(x, z) || riverDist(x, z) < 18 || gorgeDist(x, z) < GW + 2 || inPasture(x, z, 3) || roadDist(x, z) < 8 || nearSpecial(x, z)) continue;
   const h = groundH(x, z), s = slopeAt(x, z);
-  const alpine = h > 850 ? 1 : 0.12;
-  if (srand() > alpine * (s > 0.45 ? 1 : 0.4)) continue;
-  rocks.push({ x, y: h, z, s: sr(1.5, h > 850 ? 7 : 4), r: srand() * 6, q: srand() });
+  const garden = rockGarden(x, z) > 0.28;
+  const p = garden ? 0.6 : (h > 850 ? 1 : 0.1) * (s > 0.45 ? 1 : 0.35);
+  if (srand() > p) continue;
+  rocks.push({ x, y: h, z, s: garden ? sr(2, 11) : sr(1.5, h > 850 ? 7 : 4), r: srand() * 6, q: srand() });
+}
+
+// rock towers: too tall to climb over, fly around them
+const PINS = [];
+for (let t = 0; PINS.length < 20 && t < 8000; t++) {
+  const z = sr(230, PLAIN_Z - 120);
+  const side = srand() < 0.5 ? -1 : 1, off = srand() < 0.5 ? sr(70, 260) : sr(260, 800);
+  const x = autoPathX(z) + side * off;
+  if (x < X0 + 80 || x > X1 - 80) continue;
+  if (gorgeDist(x, z) < GW + 45 || Math.abs(z - ridgeZ(x)) < 70 || roadDist(x, z) < 30 || nearSpecial(x, z) || inPasture(x, z, 12) || riverDist(x, z) < 45) continue;
+  if (PINS.some(p => Math.hypot(p.x - x, p.z - z) < 140) || Math.hypot(x - ARCH.x, z - ARCH.z) < 90 || Math.hypot(x - CASTLE.x, z - CASTLE.z) < 90) continue;
+  const r = sr(13, 26);
+  PINS.push({ x, z, y: groundH(x, z) - 6, h: sr(95, 200), r });
+}
+{
+  const P2 = [], C2 = [], c = new THREE.Color();
+  const cols = ['#aca59b', '#968f86', '#bdb6ab', '#8a847c'].map(h => new THREE.Color(h));
+  const grassTop = new THREE.Color('#8fbf35');
+  for (const pin of PINS) {
+    const rt = pin.r * sr(0.25, 0.42);
+    const g = new THREE.CylinderGeometry(rt, pin.r, pin.h, 7, 7);
+    const p = g.attributes.position;
+    const jit = new Map();
+    for (let k = 0; k < p.count; k++) {
+      const key = p.getX(k).toFixed(2) + ',' + p.getY(k).toFixed(2) + ',' + p.getZ(k).toFixed(2);
+      if (!jit.has(key)) { const f = sr(0.8, 1.22); jit.set(key, [f, sr(-2, 2)]); }
+      const [f, dy] = jit.get(key);
+      const top = p.getY(k) > pin.h / 2 - 0.1;
+      p.setXYZ(k, p.getX(k) * f + pin.x, p.getY(k) + pin.h / 2 + pin.y + (top ? 0 : dy), p.getZ(k) * f + pin.z);
+    }
+    const ng = g.toNonIndexed(); ng.computeVertexNormals();
+    const q = ng.attributes.position, n = ng.attributes.normal;
+    for (let k = 0; k < q.count; k += 3) {
+      const yc = (q.getY(k) + q.getY(k + 1) + q.getY(k + 2)) / 3;
+      const band = Math.floor((yc - pin.y) / 7);
+      if (n.getY(k) > 0.8 && yc > pin.y + pin.h - 2) c.copy(grassTop); else c.copy(cols[((band % 4) + 4) % 4]);
+      c.multiplyScalar(sr(0.95, 1.05));
+      for (let v = 0; v < 3; v++) { P2.push(q.getX(k + v), q.getY(k + v), q.getZ(k + v)); C2.push(c.r, c.g, c.b); }
+    }
+    addOb(pin.x, pin.z, pin.r * 0.85, pin.y + pin.h, 'Felsturm');
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P2, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(C2, 3));
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }));
+  m.castShadow = true; m.receiveShadow = true;
+  scene.add(m);
+  // a few pines on the tower tops
+  const tops = PINS.flatMap(pin => Array.from({ length: 2 }, () => ({ x: pin.x + sr(-2, 2), y: pin.y + pin.h - 0.5, z: pin.z + sr(-2, 2), s: sr(0.5, 0.8), r: srand() * 6 })));
+  instTreesLater.push(tops);
 }
 function instTrees(list, geo, tint) {
   const m = new THREE.InstancedMesh(geo, flatMat, list.length);
@@ -505,6 +593,7 @@ function instTrees(list, geo, tint) {
 }
 instTrees(pines, pineGeo, C('#88aa66'));
 instTrees(leafs, leafGeo, C('#ccd066'));
+for (const l of instTreesLater) instTrees(l, pineGeo, C('#88aa66'));
 {
   const g = new THREE.DodecahedronGeometry(1, 0);
   const m = new THREE.InstancedMesh(g, plainMat, rocks.length);
@@ -1299,7 +1388,7 @@ function showEnd(landed) {
   showBest();
 }
 
-const KNAPP_BONUS = { Kirchturm: 250, Burgturm: 200, Strommast: 150, Windrad: 150, Mast: 70, Kirche: 120, Haus: 90, Scheune: 90, Heustadel: 80, Hütte: 80, Silo: 90, Burg: 120, Baum: 25, Felsen: 30 };
+const KNAPP_BONUS = { Felsturm: 150, Kirchturm: 250, Burgturm: 200, Strommast: 150, Windrad: 150, Mast: 70, Kirche: 120, Haus: 90, Scheune: 90, Heustadel: 80, Hütte: 80, Silo: 90, Burg: 120, Baum: 25, Felsen: 30 };
 let toastCool = 0;
 function bonus(points, label, big = true) {
   P.knapp += points;
@@ -1319,8 +1408,8 @@ function segCross(ax, az, bx, bz, cx, cz, dx, dz) {
 const K_DRAG = 0.00065;   // neutral glide ~250 km/h
 function autopilot() {
   // used for testing (?auto): follow the valley, keep ~90 m AGL, flare & deploy near the target
-  const ahead = 260;
-  const tz = Math.min(P.pos.z + ahead, TZ - 120), tx = tz >= TZ - 140 ? TX : meander(tz);
+  const ahead = P.pos.z > GZ0 - 300 && P.pos.z < GZ1 + 100 ? 110 : 220;
+  const tz = Math.min(P.pos.z + ahead, TZ - 120), tx = tz >= TZ - 140 ? TX : autoPathX(tz);
   const dTarget = Math.hypot(P.pos.x - TX, P.pos.z - TZ);
   const desired = state === 'canopy' || dTarget < 500 ? Math.atan2(TX - P.pos.x, TZ - P.pos.z) : Math.atan2(tx - P.pos.x, tz - P.pos.z);
   const diff = wrapAngle(desired - P.h);
@@ -1648,6 +1737,6 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
-if (params.has('debug')) window.__game = { P, get state() { return state; }, groundH, TX, TZ, HX, HZ, riverX, riverYAt, meander, CASTLE, ARCH, BRIDGE_Z, BX, falls, wires, fences, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
+if (params.has('debug')) window.__game = { P, get state() { return state; }, groundH, TX, TZ, HX, HZ, riverX, riverYAt, meander, CASTLE, ARCH, BRIDGE_Z, BX, falls, wires, fences, gorgeX, PINS, RIDGE_Z, NOTCH_X, ridgeZ, CLIFFS, profileH, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
 document.addEventListener('visibilitychange', () => { if (ac) document.hidden ? ac.suspend() : ac.resume(); });
 
