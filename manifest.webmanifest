@@ -1,10 +1,10 @@
 {
-  "name": "Brick Rally",
-  "short_name": "Brick Rally",
+  "name": "Wingsuit Eden",
+  "short_name": "Wingsuit",
   "start_url": "./",
   "display": "fullscreen",
   "orientation": "portrait",
-  "background_color": "#8fd3ff",
-  "theme_color": "#8fd3ff",
+  "background_color": "#9fd0f0",
+  "theme_color": "#9fd0f0",
   "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png" }]
 }
