@@ -2,6 +2,7 @@ import * as THREE from './vendor/three.module.min.js';
 import { createPost } from './post.js';
 import { createGrass } from './grass.js';
 import { createFlier } from './flier.js';
+import { spruceCards, leafCards, createFoliageMaterial } from './trees.js';
 
 // ============================================================
 //  Wingsuit Eden – jump, fly the valley, flare, pull, land.
@@ -725,19 +726,7 @@ function roofGeo() {
 }
 const flatMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
 const treeTime = { value: 0 };
-const treeMat = new THREE.MeshLambertMaterial({ vertexColors: true });
-treeMat.onBeforeCompile = sh => {
-  sh.uniforms.uTime = treeTime;
-  sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;')
-    .replace('#include <begin_vertex>', `#include <begin_vertex>
-  #ifdef USE_INSTANCING
-  vec3 ip = instanceMatrix[3].xyz;
-  float sway = sin(uTime * 1.3 + ip.x * 0.05 + ip.z * 0.03) * 0.5 + sin(uTime * 2.9 + ip.x * 0.11) * 0.2;
-  transformed.x += sway * position.y * position.y * 0.0025;
-  transformed.z += sway * position.y * position.y * 0.0015;
-  #endif`);
-};
-treeMat.customProgramCacheKey = () => 'tree2';
+const treeMat = createFoliageMaterial(treeTime);
 const rockDetailMat = detailMat(new THREE.MeshLambertMaterial({ flatShading: true }), 0.2, 3);
 // split instances into ~220 m chunks so the GPU (and the shadow pass) can skip what is out of view
 function addChunked(items, geo, mat, cast = false, chunk = 220) {
@@ -826,22 +815,9 @@ function spruceGeo(H, R, tiers, seedOff) {
   g.setIndex(I);
   return g;
 }
-const pineGeo = spruceGeo(15, 3.4, 9, 0.3);
-const pineSlimGeo = spruceGeo(18, 2.6, 11, 1.7);
-const leafGeo = (() => {
-  const parts = [
-    [new THREE.CylinderGeometry(0.22, 0.4, 4.2, 6).translate(0, 2.1, 0), '#5f4530'],
-    [jitterGeo(new THREE.IcosahedronGeometry(2.7, 1), 0.35).translate(0, 6.0, 0), '#4f8a2a'],
-    [jitterGeo(new THREE.IcosahedronGeometry(2.1, 1), 0.3).translate(1.5, 7.0, 0.7), '#5f9a30'],
-    [jitterGeo(new THREE.IcosahedronGeometry(1.9, 1), 0.3).translate(-1.3, 7.3, -0.6), '#6aa636'],
-    [jitterGeo(new THREE.IcosahedronGeometry(1.6, 1), 0.25).translate(0.2, 8.5, 0.2), '#78b23e'],
-  ];
-  const g = mergeColored(parts);
-  // soft foliage normals: away from the crown centre
-  const p = g.attributes.position, n = g.attributes.normal;
-  for (let i = 0; i < p.count; i++) if (p.getY(i) > 3.5) { const x = p.getX(i), y = p.getY(i) - 6.8, z = p.getZ(i), l = Math.hypot(x, y, z) || 1; n.setXYZ(i, x / l, y / l, z / l); }
-  return g;
-})();
+const pineGeo = spruceCards(15, 3.6, 9, 7);
+const pineSlimGeo = spruceCards(18, 2.8, 11, 6);
+const leafGeo = leafCards(9, 3.4, 18);
 const pines = [], leafs = [], rocks = [];
 const instTreesLater = [];
 for (let i = 0; i < 160000 && pines.length + leafs.length < 11000; i++) {
@@ -1468,7 +1444,7 @@ const shadowed = o => o.traverse(c => { if (c.isMesh) { c.castShadow = true; c.r
   const cap = new THREE.Mesh(rockyBox(open + legW * 2, 2, depth, 1.2), grassMat); cap.position.set(0, topY + thick - 1.2, 0); g.add(cap);
   addBox(x, topY + thick / 2 - 2, z, open / 2 + legW + 2, thick / 2 + 1, depth / 2 + 1, rot, 'Felsbogen');
   for (let i = 0; i < 4; i++) {
-    const t = new THREE.Mesh(pineGeo, flatMat); t.position.set(sr(-35, 35), topY + thick - 1, sr(-4, 4)); t.scale.setScalar(sr(0.6, 0.9)); g.add(t);
+    const t = new THREE.Mesh(pineGeo, treeMat); t.position.set(sr(-35, 35), topY + thick - 1, sr(-4, 4)); t.scale.setScalar(sr(0.6, 0.9)); g.add(t);
   }
   shadowed(g); scene.add(g);
   addGate(x, z, rot, open / 2 - 2, gy - 8, topY - 2, 'DURCH DEN FELSBOGEN!', 400);
@@ -2299,7 +2275,7 @@ function frame(now) {
   camera.userData.sky.position.copy(camera.position);
   camera.userData.sky.material.uniforms.uTime.value = time;
   _proj.copy(P.pos).project(camera);
-  const blur = state === 'fly' ? clamp((P.V * 3.6 - 120) / 160, 0, 1) * (0.55 + 0.45 * clamp((30 - (P.pos.y - groundOrWater(P.pos.x, P.pos.z))) / 25, 0, 1)) : 0;
+  const blur = state === 'fly' && !camOverride ? clamp((P.V * 3.6 - 120) / 160, 0, 1) * (0.55 + 0.45 * clamp((30 - (P.pos.y - groundOrWater(P.pos.x, P.pos.z))) / 25, 0, 1)) : 0;
   post.render(scene, camera, { blur, time, center: _ctr.set(_proj.x * 0.5 + 0.5, _proj.y * 0.5 + 0.5), exposure: 1.0 });
   requestAnimationFrame(frame);
 }
