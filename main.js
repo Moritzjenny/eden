@@ -56,7 +56,8 @@ const PSTEP = 4, PROF = [];
     PROF.push(h);
     const zz = z + PSTEP / 2;
     const main = 1 / 3.0 + 0.045 * Math.sin(zz / 300) + 0.02 * Math.sin(zz / 117 + 2);
-    const g = zz < 10 ? 3.0 : (0.9 * (1 - smooth(20, 110, zz)) + main * smooth(20, 110, zz)) * (1 - smooth(1750, 2100, zz)) + 0.004;
+    let g = zz < 10 ? 3.0 : (0.9 * (1 - smooth(20, 110, zz)) + main * smooth(20, 110, zz)) * (1 - smooth(1750, 2100, zz)) + 0.004;
+    if (zz > 1268 && zz < 1292) g += 110 / 24;   // the big cliff band where the gorge ends
     h -= g * PSTEP;
   }
 }
@@ -71,10 +72,10 @@ const PLAIN_Z = 2050;
 const TZ = 2260, TX = meander(TZ) - 30;            // landing field
 const VX = TX - 300, VZ = 2510;                    // village on the valley floor
 const LZ = 2560, LX = meander(LZ) + 430, LR = 110; // lake
-const HZ = 1160, HX = meander(HZ) - 140;           // hamlet with church on the slope
+const HZ = 1450, HX = meander(HZ) - 140;           // hamlet with church on the slope
 let WATER_Y = 0;
 // a winding slot gorge with a stepped floor (waterfalls), cutting through the rock fin
-const GZ0 = 380, GZ1 = 1260, GW = 30, GD = 55;
+const GZ0 = 380, GZ1 = 1275, GW = 30, GD = 55;
 const gorgeX = z => meander(z) + 90 + 40 * Math.sin(z / 170);
 const gorgeDist = (x, z) => z > GZ0 - 30 && z < GZ1 + 30 ? Math.abs(x - gorgeX(z)) : Infinity;
 // a rock fin across the whole slope: through the gorge or the notch, or a hard pull-up
@@ -87,11 +88,16 @@ const riverX = z => z < GZ1 ? gorgeX(z) : lerp(gorgeX(z), LX, smooth(GZ1, LZ - 4
 const CLIFFS = [
   { z: 1660, x: riverX(1660), w: 280, drop: 38 },
   { z: 560, x: meander(560) - 460, w: 230, drop: 32 },
-  { z: 1380, x: meander(1380) - 380, w: 210, drop: 30 },
+  { z: 2000, x: meander(2000) - 420, w: 210, drop: 30 },
   { z: 1820, x: meander(1820) + 480, w: 230, drop: 34 },
 ];
 // where the test autopilot flies: through the gorge
-const autoPathX = z => lerp(lerp(meander(z), gorgeX(z), smooth(GZ0 - 260, GZ0 - 40, z)), meander(z), smooth(GZ1 - 20, GZ1 + 220, z));
+const ROW_GAPS = [];   // the gap near the natural line in each barrier row (filled below)
+const autoPathX = z => {
+  let x = lerp(lerp(meander(z), gorgeX(z), smooth(GZ0 - 260, GZ0 - 40, z)), meander(z), smooth(GZ1 - 20, GZ1 + 220, z));
+  for (const g of ROW_GAPS) x = lerp(x, g.x, 1 - smooth(70, 300, Math.abs(z - g.z)));
+  return x;
+};
 const FARMS = [[TX + 260, TZ - 100], [TX - 520, TZ], [TX + 120, TZ + 560], [TX - 380, TZ + 610], [TX + 560, TZ + 470]];
 const SLOPE_FARMS = [[HX + 260, HZ + 300], [HX - 330, HZ + 200], [meander(1750) + 150, 1750], [meander(700) - 380, 700]];
 const CASTLE = { x: meander(880) - 650, z: 880 };
@@ -117,6 +123,7 @@ const ROADS = [
   [[HX, HZ], [HX - 330, HZ + 200]],
 ];
 
+const BLOCKS = [];   // filled once roads etc. exist (see below)
 function distSeg(px, pz, ax, az, bx, bz) {
   const dx = bx - ax, dz = bz - az;
   const t = clamp(((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz), 0, 1);
@@ -141,6 +148,27 @@ const nearSpecial = (x, z) =>
   Math.hypot(x - HX, z - HZ) < 110 || FARMS.some(([fx, fz]) => Math.hypot(x - fx, z - fz) < 40) ||
   SLOPE_FARMS.some(([fx, fz]) => Math.hypot(x - fx, z - fz) < 35);
 
+// rock barriers: rows of big blocks across the slope with only a few gaps
+{
+  for (const z0 of [560, 840, 1160, 1660, 1900]) {
+    // gaps: one somewhere near the natural line (but not on it), one further out, plus wherever a road crosses
+    const side = srand() < 0.5 ? -1 : 1;
+    const gaps = [meander(z0) + side * sr(90, 220), meander(z0) - side * sr(380, 750)];
+    if (z0 > GZ1) ROW_GAPS.push({ z: z0, x: gaps[0] });
+    for (const r of ROADS) for (let i = 0; i < r.length - 1; i++) {
+      const [ax, az] = r[i], [bx, bz] = r[i + 1];
+      if ((az - z0) * (bz - z0) <= 0 && az !== bz) gaps.push(lerp(ax, bx, (z0 - az) / (bz - az)));
+    }
+    for (let x = meander(z0) - 950; x < meander(z0) + 950; x += sr(50, 75)) {
+      const r = sr(26, 46);
+      if (gaps.some(gx => Math.abs(x - gx) < 40 + r)) continue;
+      const z = z0 + sr(-20, 20);
+      if (gorgeDist(x, z) < GW + r + 15 || roadDist(x, z) < r + 12 || nearSpecial(x, z) || riverDist(x, z) < r + 30 || Math.hypot(x, z) < 200) continue;
+      if (Math.hypot(x - ARCH.x, z - ARCH.z) < 120 || Math.hypot(x - CASTLE.x, z - CASTLE.z) < 120) continue;
+      BLOCKS.push({ x, z, r, h: sr(48, 88) });
+    }
+  }
+}
 function rawHeight(x, z, lake = true) {
   const m = meander(z), dx = x - m;
   const calm = smooth(30, 170, Math.hypot(x, z));
@@ -163,13 +191,20 @@ function rawHeight(x, z, lake = true) {
     const m2 = 1 - smooth(c.w * 0.7, c.w, Math.abs(x - c.x));
     if (m2 > 0) h += m2 * c.drop * (smooth(c.z + 5, c.z + 330, z) - smooth(c.z - 5, c.z + 5, z));
   }
+  // rock barrier blocks: steep sides, flat grassy tops
+  for (const b of BLOCKS) {
+    const dzb = z - b.z;
+    if (dzb > b.r + 20 || dzb < -b.r - 20) continue;
+    const d = Math.hypot(x - b.x, dzb);
+    if (d < b.r + 16) h += b.h * (1 - smooth(b.r - 10, b.r + 4, d + fbm(x * 0.04, z * 0.04) * 8));
+  }
   // rock fin across the slope, with a notch
   const fz = (z - ridgeZ(x)) / 24;
   if (Math.abs(fz) < 4) h += RIDGE_H * Math.exp(-fz * fz) * smooth(26, 58, Math.abs(x - NOTCH_X)) * (0.85 + 0.15 * fbm(x * 0.02, z * 0.02)) * smooth(-1300, -1150, x) * (1 - smooth(1150, 1300, x));
   // the gorge: steep walls, floor coming down in steps
   const gd = gorgeDist(x, z);
   if (gd < GW + 8) {
-    const D = GD * smooth(GZ0, GZ0 + 90, z) * (1 - smooth(GZ1 - 90, GZ1, z));
+    const D = GD * smooth(GZ0, GZ0 + 90, z) * (1 - smooth(GZ1 + 2, GZ1 + 22, z));   // the gorge runs out at the cliff band
     const q = (profileH(z) - D) / 45, fl = (Math.floor(q) + smooth(0.85, 1, q - Math.floor(q))) * 45;
     const inside = 1 - smooth(GW - 6, GW + 6, gd);
     h = lerp(h, Math.min(h, fl + (gd / GW) ** 4 * 6), inside);
@@ -528,6 +563,7 @@ for (let i = 0; i < 60000 && rocks.length < 2200; i++) {
   rocks.push({ x, y: h, z, s: garden ? sr(2, 11) : sr(1.5, h > 850 ? 7 : 4), r: srand() * 6, q: srand() });
 }
 
+for (const b of BLOCKS) addOb(b.x, b.z, b.r * 0.6, groundH(b.x, b.z) - 4, 'Felsblock');
 // rock towers: too tall to climb over, fly around them
 const PINS = [];
 for (let t = 0; PINS.length < 20 && t < 8000; t++) {
@@ -832,7 +868,7 @@ const fences = [];   // {ax,az,ay,bx,bz,by,pid,minx,maxx,minz,maxz}
       for (let k = 0; k <= n; k++) {
         const x = lerp(ax, bx, k / n), z = lerp(az, bz, k / n);
         const pt = { x, z, y: groundH(x, z) };
-        if (roadDist(x, z) < 6 || riverDist(x, z) < 16) { prev = null; continue; }
+        if (roadDist(x, z) < 6 || riverDist(x, z) < 16 || slopeAt(x, z) > 0.7) { prev = null; continue; }
         posts.push(pt);
         if (prev) {
           rails.push([prev, pt]);
@@ -1287,7 +1323,7 @@ function toast(text) { toastEl.textContent = text; toastEl.classList.remove('pop
 function hint(text) { if (text) { hintEl.textContent = text; hintEl.classList.add('on'); } else hintEl.classList.remove('on'); }
 
 function resetPlayer() {
-  Object.assign(P, { V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
+  Object.assign(P, { armed: false, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
     score: 0, prox: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '' });
   P.nearIds = new Set();
   P.pos.set(0, START_Y, -1.2); P.vel.set(0, 0, 0);
@@ -1320,10 +1356,10 @@ function deploy() {
   chuteBtn.style.display = 'none'; hint('');
   sfx.open();
   const kmh = P.V * 3.6;
-  if (kmh < 115 && P.gamma > -0.2) { P.flare = 500; toast('PERFEKTER FLARE! +500'); sfx.ding(); }
-  else if (kmh < 150) { P.flare = 200; toast('Guter Flare +200'); }
+  if (kmh < 135 && P.gamma > -0.4) { P.flare = 500; toast('PERFEKTER FLARE! +500'); sfx.ding(); }
+  else if (kmh < 175) { P.flare = 200; toast('Guter Flare +200'); }
   else { toast('Harte Öffnung!'); shake = 1; }
-  if (agl > 120 && agl < 400) P.open = 150;
+  if (agl > 45) P.open = 150;
   P.openAgl = agl;
 }
 
@@ -1388,7 +1424,7 @@ function showEnd(landed) {
   showBest();
 }
 
-const KNAPP_BONUS = { Felsturm: 150, Kirchturm: 250, Burgturm: 200, Strommast: 150, Windrad: 150, Mast: 70, Kirche: 120, Haus: 90, Scheune: 90, Heustadel: 80, Hütte: 80, Silo: 90, Burg: 120, Baum: 25, Felsen: 30 };
+const KNAPP_BONUS = { Felsblock: 100, Felsturm: 150, Kirchturm: 250, Burgturm: 200, Strommast: 150, Windrad: 150, Mast: 70, Kirche: 120, Haus: 90, Scheune: 90, Heustadel: 80, Hütte: 80, Silo: 90, Burg: 120, Baum: 25, Felsen: 30 };
 let toastCool = 0;
 function bonus(points, label, big = true) {
   P.knapp += points;
@@ -1412,7 +1448,21 @@ function autopilot() {
   const tz = Math.min(P.pos.z + ahead, TZ - 120), tx = tz >= TZ - 140 ? TX : autoPathX(tz);
   const dTarget = Math.hypot(P.pos.x - TX, P.pos.z - TZ);
   const desired = state === 'canopy' || dTarget < 500 ? Math.atan2(TX - P.pos.x, TZ - P.pos.z) : Math.atan2(tx - P.pos.x, tz - P.pos.z);
-  const diff = wrapAngle(desired - P.h);
+  let best = desired, bestCost = Infinity;
+  if (state === 'fly') {
+    for (let k = -8; k <= 8; k++) {
+      const hh = desired + k * 0.09;
+      let blocked = 0;
+      for (let d = 30; d <= 190; d += 20) {
+        const gx = P.pos.x + Math.sin(hh) * d, gz = P.pos.z + Math.cos(hh) * d;
+        const allowed = P.pos.y - d * 0.33 + 25;
+        blocked = Math.max(blocked, groundH(gx, gz) - allowed);
+      }
+      const cost = (blocked > 0 ? 1000 + blocked * 10 : 0) + Math.abs(k);
+      if (cost < bestCost) { bestCost = cost; best = hh; }
+    }
+  }
+  const diff = wrapAngle(best - P.h);
   const agl = P.pos.y - groundOrWater(P.pos.x, P.pos.z);
   const look = groundH(P.pos.x + Math.sin(P.h) * 80, P.pos.z + Math.cos(P.h) * 80);
   const aglAhead = P.pos.y - look;
@@ -1425,17 +1475,19 @@ function autopilot() {
 function flyStep(dt, inp) {
   // pitch -> target flight path angle
   const p = inp.pitch;
-  const target = -0.3217 + (p > 0 ? p * 0.75 : p * 0.45);   // neutral glide 1:3
-  const auth = clamp((P.V - 10) / 25, 0, 1);
+  const target = -0.3217 + (p > 0 ? p * 0.55 : p * 0.45);   // neutral glide 1:3
+  if (P.V > 45) P.armed = true;                               // exit done, full flight
+  const auth = P.armed ? clamp((P.V - 20) / 30, 0, 1) : clamp((P.V - 10) / 25, 0, 1);
   let gDot = clamp((target - P.gamma) * 2.0, -1.1, 1.1) * auth;
-  if (P.V < 22) gDot -= (22 - P.V) * 0.09;                    // stall: nose drops
+  if (P.armed) { if (P.V < 34) gDot -= (34 - P.V) * 0.14; }  // below ~120 km/h the suit stalls and drops
+  else if (P.V < 22) gDot -= (22 - P.V) * 0.09;
   P.gamma = clamp(P.gamma + gDot * dt, -1.45, 0.6);
   // bank & turn
   P.bank += (inp.roll * 1.05 - P.bank) * Math.min(1, dt * 3.2);
   const turn = G * Math.tan(P.bank) / Math.max(P.V, 15) * 1.45;
   P.h = wrapAngle(P.h - turn * dt);
   // speed
-  const drag = K_DRAG * P.V * P.V * (1 + 0.55 * P.bank * P.bank + (p > 0 ? 0.5 * p : 0));
+  const drag = K_DRAG * P.V * P.V * (1 + 0.55 * P.bank * P.bank + (p > 0 ? 3.5 * p * p : 0));   // pulling up costs a lot of speed
   P.V = Math.max(0, P.V + (-G * Math.sin(P.gamma) - drag) * dt);
   P.vel.set(Math.sin(P.h) * Math.cos(P.gamma), Math.sin(P.gamma), Math.cos(P.h) * Math.cos(P.gamma)).multiplyScalar(P.V);
   P.aoa = lerp(P.aoa, 0.12 + Math.max(0, p) * 0.3, dt * 4);
@@ -1565,7 +1617,7 @@ function step(dt) {
     chuteBtn.classList.toggle('urgent', late && P.V * 3.6 < 130);
     if (late && agl < 260) hint('⬇️ Jetzt hochziehen (Flare), dann 🪂');
     else hint('');
-    if (AUTO && P.V * 3.6 < 110 && P.flightT > 5 && P.pos.z > PLAIN_Z - 400) deploy();
+    if (AUTO && P.V * 3.6 < 132 && P.flightT > 5 && P.pos.z > PLAIN_Z - 400) deploy();
   } else if (state === 'canopy') {
     if (agl < 0.4) {
       P.pos.y = g;
@@ -1737,6 +1789,6 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
-if (params.has('debug')) window.__game = { P, get state() { return state; }, groundH, TX, TZ, HX, HZ, riverX, riverYAt, meander, CASTLE, ARCH, BRIDGE_Z, BX, falls, wires, fences, gorgeX, PINS, RIDGE_Z, NOTCH_X, ridgeZ, CLIFFS, profileH, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
+if (params.has('debug')) window.__game = { P, get state() { return state; }, groundH, TX, TZ, HX, HZ, riverX, riverYAt, meander, CASTLE, ARCH, BRIDGE_Z, BX, falls, wires, fences, gorgeX, PINS, BLOCKS, RIDGE_Z, NOTCH_X, ridgeZ, CLIFFS, profileH, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
 document.addEventListener('visibilitychange', () => { if (ac) document.hidden ? ac.suspend() : ac.resume(); });
 
