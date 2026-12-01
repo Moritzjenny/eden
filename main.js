@@ -2252,35 +2252,39 @@ function sampleAt(t, out) {
   out.h = a.h + wrapAngle(b.h - a.h) * f;
   return out;
 }
-const CAM_MODES = ['chase', 'side', 'front', 'helmet', 'fixed', 'ground', 'far', 'orbit'];
-const MODE_NAMES = { chase: 'Verfolger', side: 'Seite', front: 'Front', helmet: 'Helm-Cam', fixed: 'Fix', ground: 'Boden-Cam', far: 'Tele', orbit: 'Orbit' };
+// stationary cameras along the line, all of them track the pilot (pan + zoom)
+const CAM_MODES = ['side', 'ahead', 'below', 'high', 'tele'];
+const MODE_NAMES = { side: 'Streckenrand', ahead: 'Frontal', below: 'Boden-Cam', high: 'Hang-Cam', tele: 'Tele' };
 function buildClips(crashed) {
   if (REC.length < 40) return [];
-  const t0 = REC[0].t, tEnd = REC[REC.length - 1].t;
-  const cands = EVENTS.map(e => ({ t: e.t, w: 2 + e.pts / 120, label: e.label }));
+  const t0 = REC[0].t + 6, tEnd = REC[REC.length - 1].t;
+  // highlights: bonus moments first, then the lowest fast passes
+  const cands = EVENTS.filter(e => e.t > t0).map(e => ({ t: e.t, w: 3 + e.pts / 100, label: e.label }));
   for (let i = 20; i < REC.length - 20; i += 4) {
     const a = REC[i];
-    if (a.agl > 14) continue;
+    if (a.t < t0 || a.agl > 20) continue;
     let isMin = true;
     for (let k = i - 20; k <= i + 20 && isMin; k += 2) if (REC[k].agl < a.agl) isMin = false;
-    if (isMin) cands.push({ t: a.t, w: (14 - a.agl) / 3 * (a.V / 55), label: `${Math.round(a.agl * 10) / 10} m über Grund` });
+    if (isMin) cands.push({ t: a.t, w: (20 - a.agl) / 4 * (a.V / 55), label: `${Math.round(a.agl * 10) / 10} m über Grund` });
   }
   cands.sort((a, b) => b.w - a.w);
   const picked = [];
   for (const c of cands) {
-    if (picked.length >= (crashed ? 4 : 5)) break;
-    if (crashed && c.t > tEnd - 4) continue;
-    if (picked.some(p => Math.abs(p.t - c.t) < 3.5)) continue;
+    if (picked.length >= (crashed ? 5 : 6)) break;
+    if (crashed && c.t > tEnd - 3.5) continue;
+    if (picked.some(p => Math.abs(p.t - c.t) < 3)) continue;
     picked.push(c);
   }
-  if (picked.length < 2) for (let k = 1; k <= 3; k++) { const t = lerp(t0, tEnd, k / 4); if (!picked.some(p => Math.abs(p.t - t) < 3)) picked.push({ t, label: 'Flug' }); }
+  if (!picked.length && !crashed) {   // nothing special: show the lowest moment
+    let lo = REC[0]; for (const a of REC) if (a.t > t0 && a.agl < lo.agl) lo = a;
+    picked.push({ t: lo.t, label: `${Math.round(lo.agl)} m über Grund` });
+  }
   picked.sort((a, b) => a.t - b.t);
-  const clips = picked.map(c => ({ key: c.t, start: Math.max(t0, c.t - 1.9), end: Math.min(tEnd, c.t + 1.3), label: c.label, speed: srand() < 0.45 ? 0.4 : 1 }));
-  if (crashed) clips.push({ key: tEnd, start: Math.max(t0, tEnd - 2.6), end: tEnd, label: 'CRASH: ' + P.cause, speed: 0.3, crash: true });
+  const clips = picked.map(c => ({ key: c.t, start: Math.max(REC[0].t, c.t - 2.2), end: Math.min(tEnd, c.t + 1.6), label: c.label, speed: srand() < 0.5 ? 0.45 : 1 }));
+  if (crashed) clips.push({ key: tEnd, start: Math.max(REC[0].t, tEnd - 2.8), end: tEnd, label: 'CRASH: ' + P.cause, speed: 0.35, crash: true });
   let prev = '';
   for (const c of clips) {
-    const pool = CAM_MODES.filter(m => m !== prev && !(c.crash && (m === 'helmet' || m === 'front')));
-    c.mode = pick(pool); prev = c.mode;
+    c.mode = pick(CAM_MODES.filter(m => m !== prev)); prev = c.mode;
     c.side = srand() < 0.5 ? -1 : 1; c.r = [srand(), srand(), srand()];
   }
   return clips;
@@ -2298,15 +2302,29 @@ function beginClip() {
   const c = replay.clips[replay.i];
   replay.t = c.start;
   const k = sampleAt(c.key, {});
-  const fx = Math.sin(k.h), fz = Math.cos(k.h), rx = -fz, rz = fx;
-  // fixed camera positions are chosen once, around the key moment
-  if (c.mode === 'fixed') replay.fixed.set(k.x + rx * c.side * (10 + c.r[0] * 14) + fx * (25 + c.r[1] * 20), 0, k.z + rz * c.side * (10 + c.r[0] * 14) + fz * (25 + c.r[1] * 20));
-  if (c.mode === 'ground') replay.fixed.set(k.x + fx * (18 + c.r[1] * 10) + rx * c.side * 2, 0, k.z + fz * (18 + c.r[1] * 10) + rz * c.side * 2);
-  if (c.mode === 'far') replay.fixed.set(k.x + rx * c.side * (70 + c.r[0] * 50) + fx * 30, 0, k.z + rz * c.side * (70 + c.r[0] * 50) + fz * 30);
-  if (['fixed', 'ground', 'far'].includes(c.mode)) {
-    const gy = groundOrWater(replay.fixed.x, replay.fixed.z);
-    replay.fixed.y = c.mode === 'ground' ? gy + 1.4 : c.mode === 'far' ? Math.max(gy + 8, k.y + 15 + c.r[2] * 20) : Math.max(gy + 2.5, k.y + (c.r[2] - 0.3) * 8);
+  const fx = Math.sin(k.h), fz = Math.cos(k.h), rx = -fz, rz = fx, [r0, r1, r2] = c.r, sd = c.side;
+  let lat, ahead, up;
+  switch (c.mode) {
+    case 'side': lat = 28 + r0 * 35; ahead = r1 * 20; up = -2 + r2 * 8; break;          // pilot sweeps past
+    case 'ahead': lat = 6 + r0 * 14; ahead = 70 + r1 * 60; up = r2 * 6; break;          // pilot comes straight at us
+    case 'below': lat = 2 + r0 * 6; ahead = 12 + r1 * 14; up = null; break;             // on the ground, pilot overhead
+    case 'high': lat = 35 + r0 * 40; ahead = -10 + r1 * 30; up = 25 + r2 * 25; break;   // up on the slope
+    default: lat = 130 + r0 * 120; ahead = 30 + r1 * 50; up = 10 + r2 * 30;              // far away, long lens
   }
+  const f = replay.fixed.set(k.x + rx * sd * lat + fx * ahead, 0, k.z + rz * sd * lat + fz * ahead);
+  const gy = groundOrWater(f.x, f.z);
+  f.y = up === null ? gy + 1.4 : Math.max(gy + 2.5, k.y + up);
+  // keep the key moment in sight: raise the camera over terrain in between
+  for (let it = 0; it < 12; it++) {
+    let blocked = false;
+    for (let s2 = 1; s2 < 10; s2++) {
+      const t = s2 / 10, x = lerp(f.x, k.x, t), z = lerp(f.z, k.z, t), y = lerp(f.y, k.y, t);
+      if (groundOrWater(x, z) + 1 > y) { blocked = true; break; }
+    }
+    if (!blocked) break;
+    f.y += 6;
+  }
+  replay.look = null; replay.snap = true;
   replayLabel.innerHTML = `<b>▶ REPLAY</b> ${c.label} · ${MODE_NAMES[c.mode]}${c.speed < 1 ? ' · Zeitlupe' : ''}`;
   replayLabel.style.display = 'block';
   camState.init = false;
@@ -2323,7 +2341,7 @@ function applyPose(a) {
   model.rotation.set(0, -turn * 0.12, 0);
   canopy.visible = false;
 }
-const _rc = new THREE.Vector3(), _rl = new THREE.Vector3();
+const _rl = new THREE.Vector3();
 function replayUpdate(dt) {
   let c = replay.clips[replay.i];
   replay.t += dt * c.speed;
@@ -2331,7 +2349,7 @@ function replayUpdate(dt) {
     if (c.crash) {
       const a = REC[REC.length - 1];
       for (let i = 0; i < 40; i++) spawn(a.x, a.y + 1, a.z, sr(-8, 8), sr(3, 12), sr(-8, 8), sr(0.8, 1.6), sr(0.3, 0.9), pick(['#8b6b4a', '#6f8f4a', '#a08a6a', SUIT, WING]));
-      shake = 0.8;
+      shake = 0.5;
     }
     replay.i = (replay.i + 1) % replay.clips.length;
     beginClip();
@@ -2340,29 +2358,21 @@ function replayUpdate(dt) {
   const a = sampleAt(replay.t, replay.cur);
   applyPose(a);
   replay.pos.set(a.x, a.y, a.z);
-  const cg = Math.cos(a.g), fx = Math.sin(a.h) * cg, fy = Math.sin(a.g), fz = Math.cos(a.h) * cg, rx = -Math.cos(a.h), rz = Math.sin(a.h);
-  const u = (replay.t - c.start) / Math.max(0.01, c.end - c.start);
-  let fov = 55, roll = 0;
-  _rl.set(a.x, a.y + 0.3, a.z);
-  switch (c.mode) {
-    case 'chase': _rc.set(a.x - fx * 6, a.y - fy * 6 + 2.2, a.z - fz * 6); _rl.set(a.x + fx * 12, a.y + fy * 12, a.z + fz * 12); fov = 70; break;
-    case 'side': _rc.set(a.x + rx * c.side * 6 - fx * (1 + u * 2), a.y + 1.2, a.z + rz * c.side * 6 - fz * (1 + u * 2)); fov = 60; break;
-    case 'front': _rc.set(a.x + fx * 7 + rx * c.side * 1.5, a.y + fy * 7 + 0.9, a.z + fz * 7 + rz * c.side * 1.5); fov = 62; break;
-    case 'helmet': _rc.set(a.x + fx * 1.75, a.y + fy * 1.75 + 0.35, a.z + fz * 1.75); _rl.set(a.x + fx * 40, a.y + fy * 40 + 0.5, a.z + fz * 40); fov = 82; roll = a.b * 0.8; break;
-    case 'orbit': { const ang = a.h + Math.PI * (0.25 + u * 0.9) * c.side; _rc.set(a.x + Math.sin(ang) * 8, a.y + 2.5, a.z + Math.cos(ang) * 8); fov = 58; break; }
-    case 'far': _rc.copy(replay.fixed); fov = 18; break;
-    case 'ground': _rc.copy(replay.fixed); fov = 75; break;
-    default: _rc.copy(replay.fixed); fov = 45;
-  }
-  _rc.y = Math.max(_rc.y, groundOrWater(_rc.x, _rc.z) + 1.2);
-  camera.position.copy(_rc);
-  if (shake > 0) { camera.position.x += sr(-1, 1) * shake * 0.4; camera.position.y += sr(-1, 1) * shake * 0.4; shake = Math.max(0, shake - dt * 1.5); }
+  // camera operator: fixed tripod, pans after the pilot with a little lag, zooms to keep him framed
+  camera.position.copy(replay.fixed);
+  if (shake > 0) { camera.position.x += sr(-1, 1) * shake * 0.3; camera.position.y += sr(-1, 1) * shake * 0.3; shake = Math.max(0, shake - dt * 1.5); }
+  _rl.set(a.x, a.y + 0.2, a.z);
+  if (!replay.look) replay.look = _rl.clone();
+  replay.look.lerp(_rl, 1 - Math.exp(-dt * c.speed * 18));
   camera.up.set(0, 1, 0);
-  camera.lookAt(_rl);
-  if (roll) camera.rotateZ(-roll);
-  camera.fov = fov; camera.updateProjectionMatrix();
+  camera.lookAt(replay.look);
+  const dist = camera.position.distanceTo(_rl);
+  const frame = c.mode === 'below' ? 30 : c.mode === 'tele' ? 9 : 12;      // metres of scene across the view
+  const fov = clamp(2 * Math.atan(frame / 2 / dist) * 180 / Math.PI, 4, 75);
+  camera.fov = replay.snap ? fov : lerp(camera.fov, fov, 1 - Math.exp(-dt * 6)); replay.snap = false;
+  camera.updateProjectionMatrix();
   camera.userData.sky.position.copy(camera.position);
-  replay.blur = c.speed < 1 ? 0 : (c.mode === 'chase' || c.mode === 'helmet' ? 0.6 : 0.15) * clamp((a.V * 3.6 - 120) / 160, 0, 1);
+  replay.blur = 0;
 }
 // pause during the flight: shows the montage of the flight so far
 function pauseGame() {
