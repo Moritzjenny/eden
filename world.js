@@ -1,0 +1,500 @@
+import * as THREE from './vendor/three.module.min.js';
+import { clamp, lerp, smooth, rng, hash2, fbm, ridged } from './util.js';
+import { handsOffPath } from './aero.js';
+import * as TX_ from './textures.js';
+import { buildRoads } from './roads.js';
+import { buildBuildings } from './buildings.js';
+import { buildForest } from './forest.js';
+import { buildLines } from './lines.js';
+
+// ============================================================
+//  The world: a mountainside dropping to the sea.
+//  Summit exit -> alpine rock and meadow -> forested creek ravine (the natural line)
+//  crossed by a serpentine pass road with bridges -> hamlet with a building site and crane
+//  -> power line -> small town on a terrace above the sea cliffs, football pitch to land on.
+// ============================================================
+
+export const START_Y = 1150;
+const X0 = -1300, X1 = 1300, Z0 = -520, Z1 = 2900, CS = 10;
+const NX = (X1 - X0) / CS, NZ = (Z1 - Z0) / CS;
+const ZS = 1860;                 // the terrace (shelf) starts here
+const COAST_Z = 2390;            // cliff edge to the sea
+
+export function buildWorld({ scene, renderer, sunDir }) {
+  const R = rng(4242);
+  const W = { scene, renderer, sunDir, R, START_Y, X0, X1, Z0, Z1, CS, NX, NZ, ZS, COAST_Z };
+
+  // ---------- the natural line and the long profile ----------
+  const meander = z => (150 * Math.sin(z / 760) + 55 * Math.sin(z / 300 + 1)) * smooth(0, 450, z);
+  W.meander = meander;
+  const traj = handsOffPath(START_Y, 2700);
+  let ti = 0;
+  const trajY = zq => { if (zq < traj[ti][0]) ti = 0; while (ti < traj.length - 2 && traj[ti + 1][0] < zq) ti++; const [z0, y0] = traj[ti], [z1, y1] = traj[ti + 1]; return lerp(y0, y1, clamp((zq - z0) / (z1 - z0), 0, 1)); };
+  // terrain sits ~30 m below the hands-off path, with rolls; the ravine adds depth on the line itself
+  const aglT = zq => lerp(0.5, 40, smooth(0, 70, zq)) - 10 * smooth(300, 500, zq) + 12 * Math.sin(zq / 260) * smooth(120, 320, zq) + 5 * Math.sin(zq / 97 + 1) * smooth(120, 320, zq);
+  const PSTEP = 4, PROF = [];
+  // above the terrace the slope steepens (a bluff): the pilot gains height for flare and canopy
+  for (let z = 0; z <= Z1 + 8; z += PSTEP) PROF.push(z <= ZS ? trajY(z) - aglT(z) - 120 * smooth(ZS - 300, ZS, z) : 0);
+  const shelfY0 = PROF[Math.round(ZS / PSTEP)];
+  for (let i = 0, z = 0; z <= Z1 + 8; i++, z += PSTEP) if (z > ZS) PROF[i] = shelfY0 - (z - ZS) * 0.075 - 22 * smooth(ZS, ZS + 160, z);
+  const lineH = z => {
+    if (z < -20) return START_Y + (-z - 20) * 0.85 + 20 * smooth(-20, -60, z);
+    if (z <= 0) return START_Y;
+    const i = clamp(z / PSTEP, 0, PROF.length - 2), i0 = Math.floor(i);
+    return lerp(PROF[i0], PROF[i0 + 1], i - i0);
+  };
+  W.lineH = lineH;
+  const coastZ = x => COAST_Z + 45 * Math.sin(x / 310 + 0.6) + 25 * Math.sin(x / 120);
+  const SHELF_END = lineH(COAST_Z);
+  const SEA_Y = SHELF_END - 135;
+  W.SEA_Y = SEA_Y; W.coastZ = coastZ;
+
+  // ---------- the creek ravine ----------
+  const RZ0 = 240, RZ1 = ZS - 20;
+  const ravineX = z => meander(z) + 22 * Math.sin(z / 140 + 0.4) * smooth(RZ0, RZ0 + 200, z);
+  const ravineDepth = z => 40 * smooth(RZ0, RZ0 + 160, z) * (1 - smooth(RZ1 - 120, RZ1, z)) + 5 * smooth(RZ1 - 200, RZ1, z);
+  W.ravineX = ravineX; W.RZ0 = RZ0; W.RZ1 = RZ1;
+  const ravDist = (x, z) => (z > RZ0 - 40 && z < COAST_Z + 40) ? Math.abs(x - ravineX(Math.min(z, RZ1 + 300))) : 1e9;
+  W.ravDist = ravDist;
+
+  // ---------- granite outcrops (some too tall to clear when low) ----------
+  const OUT = [];
+  for (let t = 0; OUT.length < 34 && t < 4000; t++) {
+    const z = R.range(150, ZS - 80), side = R() < 0.5 ? -1 : 1;
+    const x = meander(z) + side * R.range(110, 950);
+    if (ravDist(x, z) < 110 || x < X0 + 60 || x > X1 - 60) continue;
+    const big = OUT.length < 7;
+    const r = big ? R.range(45, 70) : R.range(16, 40), h = big ? R.range(55, 95) : R.range(10, 34);
+    if (OUT.some(o => Math.hypot(o.x - x, o.z - z) < o.r + r + 60)) continue;
+    OUT.push({ x, z, r, h, rot: R() * Math.PI, el: R.range(1, big ? 2.6 : 1.6) });
+  }
+  W.OUT = OUT;
+
+  function baseHeight(x, z) {
+    const m = meander(z), dx = x - m;
+    const calm = smooth(25, 180, Math.hypot(x, z));
+    const shelf = smooth(ZS - 120, ZS + 60, z);
+    let h = lineH(z);
+    // broad bowl rising to side ridges
+    h += (dx / 900) ** 2 * 120 + Math.max(0, Math.abs(dx) - 820) * 0.6 * (1 - 0.6 * shelf);
+    // ribs and gullies running down the fall line, rolling ground
+    h += ((ridged(x * 0.0042, z * 0.0013) - 0.55) * 46 + fbm(x * 0.003, z * 0.003) * 26) * calm * (1 - 0.8 * shelf);
+    h += Math.sin(z / 170 + fbm(x * 0.003, z * 0.003) * 3) * 5 * calm * (1 - shelf);
+    h += fbm(x * 0.025 + 31, z * 0.025 - 7, 2) * 2.5 * calm;
+    // summit: rocky dome behind and beside the exit
+    if (z < 120) h += Math.max(0, 1 - Math.hypot(x / 260, (z + 60) / 200)) * 55 * smooth(-10, 30, Math.abs(x) - 15);
+    // outcrops: steep sides, rounded tops
+    for (const o of OUT) {
+      const dxo = x - o.x, dzo = z - o.z;
+      if (Math.abs(dxo) > o.r * o.el + 20 || Math.abs(dzo) > o.r * o.el + 20) continue;
+      const c = Math.cos(o.rot), s = Math.sin(o.rot);
+      const u = (dxo * c - dzo * s) / o.el, v = dxo * s + dzo * c;
+      const d = Math.hypot(u, v) + fbm(x * 0.05, z * 0.05) * 7;
+      if (d < o.r + 12) h += o.h * (1 - smooth(o.r * 0.35, o.r, d)) * (0.7 + 0.45 * ridged(x * 0.035, z * 0.035, 3));
+    }
+    return h;
+  }
+  // the ravine: floor coming down in steps (waterfalls), steep rocky walls, forested upper slopes
+  function ravineCut(x, z, h) {
+    const d = ravDist(x, z);
+    if (d > 95) return h;
+    const zc = Math.min(z, RZ1 + 300);
+    const D = ravineDepth(zc);
+    if (D <= 0.1) return h;
+    const terr = smooth(RZ1 - 120, RZ1, z);
+    const rw = lerp(58 + 14 * fbm(z * 0.01, 3.3), 16, terr), fw = lerp(11, 3.5, terr);
+    const floorBase = lineH(zc) - D;
+    // irregular steps (6..11 m): the creek falls over rock ledges
+    const SH = 8.5, ofs = fbm(Math.floor(floorBase / SH) * 0.37, 2.2) * 0.35;
+    const q = floorBase / SH + ofs, stepped = (Math.floor(q) + smooth(0.72, 1, q - Math.floor(q)) - ofs) * SH;
+    const floorY = lerp(floorBase, stepped, 0.6 * smooth(14, 26, D));
+    const t = clamp((d - fw) / (rw - fw), 0, 1);
+    const wall = floorY + (h - floorY) * Math.pow(t, 1.6);
+    const y = d < fw ? floorY + (d / fw) ** 2 * 1.5 : wall;
+    return Math.min(h, y);
+  }
+  // the coast: terrace edge falls as a cliff into the sea
+  function coast(x, z, h) {
+    const cz = coastZ(x);
+    if (z < cz - 10) return h;
+    const t = smooth(cz - 10, cz + 55, z);
+    return lerp(h, SEA_Y - 18, t);
+  }
+
+  // ---------- heightfield ----------
+  const HF0 = new Float32Array((NX + 1) * (NZ + 1));   // without ravine (road levels)
+  const HF = new Float32Array((NX + 1) * (NZ + 1));
+  for (let iz = 0; iz <= NZ; iz++) for (let ix = 0; ix <= NX; ix++) {
+    const x = X0 + ix * CS, z = Z0 + iz * CS, k = iz * (NX + 1) + ix;
+    const bh = baseHeight(x, z);
+    HF0[k] = coast(x, z, bh); HF[k] = coast(x, z, ravineCut(x, z, bh));
+  }
+  const sampler = A => (x, z) => {
+    const gx = clamp((x - X0) / CS, 0, NX - 1e-4), gz = clamp((z - Z0) / CS, 0, NZ - 1e-4);
+    const ix = Math.floor(gx), iz = Math.floor(gz), u = gx - ix, v = gz - iz, k = iz * (NX + 1) + ix;
+    const h00 = A[k], h10 = A[k + 1], h01 = A[k + NX + 1], h11 = A[k + NX + 2];
+    return u + v <= 1 ? h00 + (h10 - h00) * u + (h01 - h00) * v : h11 + (h01 - h11) * (1 - u) + (h10 - h11) * (1 - v);
+  };
+  W.HF = HF; W.HF0 = HF0;
+  W.h0 = sampler(HF0);
+  W.groundH = sampler(HF);
+  W.hAt = (ix, iz) => HF[clamp(iz, 0, NZ) * (NX + 1) + clamp(ix, 0, NX)];
+
+  // ---------- roads: path, levels, carve into the heightfield ----------
+  buildRoads.plan(W);     // centrelines + levels, carves road beds and bridges into HF
+  // creek water level along the ravine and over the terrace
+  const RSTEP = 4, riverY = [], falls = [];
+  const riverZ1 = coastZ(ravineX(COAST_Z)) + 4;
+  {
+    let prev = Infinity;
+    for (let z = RZ0 + 60; z <= riverZ1; z += RSTEP) {
+      const x = ravineX(Math.min(z, RZ1 + 300));
+      let y = Math.min(W.groundH(x, z), W.groundH(x - 4, z), W.groundH(x + 4, z)) + 1.2;
+      y = Math.min(y, prev);
+      if (prev - y > 3 && prev !== Infinity && !falls.some(f => z - f.z < 25)) falls.push({ x, y, z });
+      riverY.push(y); prev = y;
+    }
+    falls.push({ x: ravineX(RZ1 + 300), y: SEA_Y + 2, z: riverZ1 + 30, big: true });
+  }
+  const RIV0 = RZ0 + 60;
+  const riverYAt = z => { const i = clamp((z - RIV0) / RSTEP, 0, riverY.length - 1), i0 = Math.floor(i), i1 = Math.min(i0 + 1, riverY.length - 1); return lerp(riverY[i0], riverY[i1], i - i0); };
+  const inCreek = (x, z) => z > RIV0 && z < riverZ1 && Math.abs(x - ravineX(Math.min(z, RZ1 + 300))) < (z > RZ1 - 60 ? 4 : 5.5);
+  const inSea = (x, z) => z > coastZ(x) - 20 && W.groundH(x, z) < SEA_Y;
+  const waterAt = (x, z) => inCreek(x, z) ? riverYAt(z) : z > COAST_Z - 120 ? SEA_Y : -Infinity;
+  W.groundOrWater = (x, z) => Math.max(W.groundH(x, z), waterAt(x, z));
+  W.isWater = (x, z) => W.groundH(x, z) < waterAt(x, z);
+  W.inSea = inSea;
+  W.waterName = (x, z) => inSea(x, z) ? 'Ab ins Meer' : 'Ab in den Bach';
+  W.falls = falls; W.riverYAt = riverYAt; W.inCreek = inCreek;
+  W.slopeAt = (x, z) => { const e = 4; return Math.hypot(W.groundH(x + e, z) - W.groundH(x - e, z), W.groundH(x, z + e) - W.groundH(x, z - e)) / (2 * e); };
+
+  // ---------- obstacles: circles with a top, oriented boxes, wires, gates ----------
+  const OBC = 25, obstacles = new Map();
+  let obId = 0;
+  W.addOb = (x, z, r, top, kind) => {
+    const k = Math.floor(x / OBC) + ',' + Math.floor(z / OBC);
+    if (!obstacles.has(k)) obstacles.set(k, []);
+    obstacles.get(k).push({ x, z, r, top, kind, id: obId++ });
+  };
+  W.forNearObs = (x, z, fn) => {
+    const cx = Math.floor(x / OBC), cz = Math.floor(z / OBC);
+    for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const l = obstacles.get((cx + a) + ',' + (cz + b)); if (l) for (const o of l) fn(o); }
+  };
+  W.boxes = []; W.gates = []; W.wires = []; W.fences = []; W.flags = []; W.rotors = [];
+  W.addBox = (x, y, z, hx, hy, hz, rot, kind) => W.boxes.push({ x, y, z, hx, hy, hz, c: Math.cos(rot), s: Math.sin(rot), kind });
+  W.addGate = (x, z, rot, hw, y0, y1, label, bonus) => W.gates.push({ x, z, c: Math.cos(rot), s: Math.sin(rot), hw, y0, y1, label, bonus, done: false });
+
+  // ---------- land use (used by terrain colouring, trees, grass) ----------
+  W.forestDens = (x, z) => {
+    let f = fbm(x * 0.0048 + 300, z * 0.0048) * 0.9 + 0.4;
+    const d = ravDist(x, z);
+    f += 0.5 * (1 - smooth(70, 160, d)) * smooth(10, 22, d) * smooth(RZ0, RZ0 + 150, z);
+    f -= 0.7 * (1 - smooth(140, 380, z));                 // alpine: open ground near the top
+    f -= 0.6 * smooth(ZS - 60, ZS + 60, z);               // terrace: gardens, not forest
+    return f;
+  };
+
+  // ---------- materials ----------
+  const tex = { grass: TX_.grassTexture(), dirt: TX_.dirtTexture(), rock: TX_.rockTexture(), asphalt: TX_.asphaltTexture(), concrete: TX_.concreteTexture(), facade: TX_.facadeTexture(), roof: TX_.roofTexture() };
+  W.tex = tex;
+  W.waterTime = { value: 0 };
+  W.treeTime = { value: 0 };
+  W.mats = makeMaterials(W);
+
+  // ---------- terrain ----------
+  buildTerrain(W);
+  buildWater(W, riverY, RIV0, RSTEP, riverZ1);
+  buildRoads.build(W);
+  buildLines(W);
+  buildBuildings(W);
+  buildForest(W);
+  buildStartAndTarget(W);
+  buildIslands(W);
+
+  W.autoPathX = z => z < RZ0 - 80 ? lerp(0, ravineX(RZ0), smooth(0, RZ0, z)) : ravineX(Math.min(z, RZ1));
+  W.update = (dt, time, cam, heading) => {
+    W.waterTime.value = time; W.treeTime.value = time;
+    for (const r of W.rotors) r.rotation.z += dt * 1.2;
+    for (let i = 0; i < W.flags.length; i++) W.flags[i].rotation.y = Math.sin(time * 4 + i) * 0.35;
+    W.updateTraffic(dt);
+    W.updateForest(cam);
+    W.grass.update(cam.x + Math.sin(heading) * 55, cam.z + Math.cos(heading) * 55, time);
+  };
+  return W;
+}
+
+// ------------------------------------------------------------------
+function makeMaterials(W) {
+  const { tex } = W;
+  const NOISE = `
+    varying vec3 vWPos;
+    float h21(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+    float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+      return mix(mix(h21(i), h21(i + vec2(1.0, 0.0)), f.x), mix(h21(i + vec2(0.0, 1.0)), h21(i + vec2(1.0, 1.0)), f.x), f.y); }`;
+  const worldPos = sh => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWPos;')
+      .replace('#include <project_vertex>', `#include <project_vertex>
+      #ifdef USE_INSTANCING
+        vWPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;
+      #else
+        vWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+      #endif`);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\n' + NOISE);
+  };
+  W.worldPos = worldPos;
+
+  // terrain: grass / dirt / rock textures blended by per-vertex weights + slope, triplanar rock
+  const terrain = new THREE.MeshLambertMaterial({ vertexColors: true });
+  terrain.onBeforeCompile = sh => {
+    worldPos(sh);
+    Object.assign(sh.uniforms, { tGrass: { value: tex.grass }, tDirt: { value: tex.dirt }, tRock: { value: tex.rock } });
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aMat; varying vec3 vMat; varying vec3 vWN;')
+      .replace('#include <defaultnormal_vertex>', '#include <defaultnormal_vertex>\n  vMat = aMat; vWN = normalize(mat3(modelMatrix) * objectNormal);');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D tGrass, tDirt, tRock; varying vec3 vMat; varying vec3 vWN;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+      vec2 q = vWPos.xz;
+      float dist = length(vWPos - cameraPosition);
+      vec3 g1 = texture2D(tGrass, q * 0.11).rgb, g2 = texture2D(tGrass, q * 0.017 + 0.3).rgb;
+      vec3 grass = mix(g1, g2, 0.45) * (0.85 + 0.3 * vn(q * 0.01));
+      vec3 dirt = mix(texture2D(tDirt, q * 0.09).rgb, texture2D(tDirt, q * 0.02).rgb, 0.4);
+      vec3 an = abs(vWN); an = an / (an.x + an.y + an.z);
+      vec3 rock = texture2D(tRock, vWPos.zy * 0.045).rgb * an.x + texture2D(tRock, q * 0.045).rgb * an.y + texture2D(tRock, vWPos.xy * 0.045).rgb * an.z;
+      rock = mix(rock, texture2D(tRock, vWPos.xy * 0.009 + vWPos.zy * 0.006).rgb, 0.35) * vec3(0.86, 0.88, 0.92);
+      float steep = smoothstep(0.78, 0.55, vWN.y);
+      vec3 w = vMat;
+      w.z = max(w.z, steep);
+      // break the borders up with noise
+      float nb = vn(q * 0.08) * 0.5 + vn(q * 0.35) * 0.3;
+      w.y = clamp(w.y + (nb - 0.4) * 0.6 * step(0.05, w.y), 0.0, 1.0);
+      w.z = clamp(w.z + (nb - 0.45) * 0.5 * step(0.05, w.z), 0.0, 1.0);
+      vec3 col = mix(grass, dirt, w.y);
+      col = mix(col, rock, w.z);
+      float lc = dot(col, vec3(0.299, 0.587, 0.114));
+      col = mix(vec3(lc), col, 0.82);
+      diffuseColor.rgb = col * diffuseColor.rgb * 1.3;`);
+  };
+  terrain.customProgramCacheKey = () => 'terrain3';
+
+  // textured standard-ish materials for man-made things
+  const lam = (map, opts = {}) => new THREE.MeshLambertMaterial({ map, ...opts });
+  const asphalt = new THREE.MeshLambertMaterial({ map: tex.asphalt, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+  asphalt.onBeforeCompile = sh => {
+    sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
+      // vMapUv.x: 0..1 across the road, vMapUv.y: metres along it
+      float u = vMapUv.x, v = vMapUv.y;
+      float edge = step(0.045, u) * step(u, 0.075) + step(0.925, u) * step(u, 0.955);
+      float centre = step(0.49, u) * step(u, 0.51) * step(0.55, fract(v / 9.0));
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92), clamp(edge + centre, 0.0, 1.0));`)
+      .replace('#include <uv_vertex>', '#include <uv_vertex>\n  vMapUv = uv;');
+  };
+  asphalt.customProgramCacheKey = () => 'asphalt';
+  const concrete = lam(tex.concrete);
+  const facade = new THREE.MeshLambertMaterial({ map: tex.facade, vertexColors: true });
+  const roof = new THREE.MeshLambertMaterial({ map: tex.roof, vertexColors: true });
+  const flat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+  const metal = new THREE.MeshLambertMaterial({ vertexColors: true });
+  const rockMat = new THREE.MeshLambertMaterial();
+  rockMat.onBeforeCompile = sh => {
+    worldPos(sh);
+    sh.uniforms.tRock = { value: tex.rock };
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nvarying vec3 vWN2;')
+      .replace('#include <defaultnormal_vertex>', '#include <defaultnormal_vertex>\n  #ifdef USE_INSTANCING\n  vWN2 = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * objectNormal);\n  #else\n  vWN2 = normalize(mat3(modelMatrix) * objectNormal);\n  #endif');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D tRock; varying vec3 vWN2;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+      vec3 an = abs(vWN2); an /= (an.x + an.y + an.z);
+      vec3 r = texture2D(tRock, vWPos.zy * 0.12).rgb * an.x + texture2D(tRock, vWPos.xz * 0.12).rgb * an.y + texture2D(tRock, vWPos.xy * 0.12).rgb * an.z;
+      diffuseColor.rgb *= r * 1.5;`);
+  };
+  rockMat.customProgramCacheKey = () => 'rockTri';
+  return { terrain, asphalt, concrete, facade, roof, flat, metal, rock: rockMat };
+}
+
+// ------------------------------------------------------------------
+function buildTerrain(W) {
+  const { NX, NZ, X0, Z0, CS, HF, scene } = W;
+  const nrm = (ix, iz) => {
+    const dx = W.hAt(ix + 1, iz) - W.hAt(ix - 1, iz), dz = W.hAt(ix, iz + 1) - W.hAt(ix, iz - 1);
+    const l = Math.hypot(dx, 2 * CS, dz);
+    return [-dx / l, 2 * CS / l, -dz / l];
+  };
+  // per-vertex land use: tint + weights (grass, dirt, rock)
+  const tint = new THREE.Color();
+  const landUse = (x, z, h, ny, out) => {
+    let dirt = 0, rock = 0;
+    const fd = W.forestDens(x, z);
+    dirt = Math.max(dirt, smooth(0.3, 0.6, fd) * 0.75);                       // forest floor
+    const rd = W.roadDist(x, z);
+    dirt = Math.max(dirt, (1 - smooth(8, 15, rd)) * smooth(5, 7, rd));        // shoulders
+    const d = W.ravDist(x, z);
+    if (z > W.RZ0) { rock = Math.max(rock, (1 - smooth(8, 16, d)) * 0.8); dirt = Math.max(dirt, (1 - smooth(12, 24, d)) * 0.5); }
+    rock = Math.max(rock, (1 - smooth(60, 300, z)) * smooth(0.1, 0.5, fbm(x * 0.01, z * 0.01) + 0.2));   // summit
+    for (const o of W.OUT) { const d = Math.hypot(x - o.x, z - o.z); if (d < o.r * o.el) rock = Math.max(rock, 0.95 * (1 - smooth(o.r * 0.7, o.r * o.el, d))); }
+    dirt = Math.max(dirt, smooth(0.25, 0.5, fbm(x * 0.007 + 40, z * 0.007)) * 0.6 * (1 - smooth(ZSi(W) - 50, ZSi(W) + 50, z)));
+    if (z > W.coastZ(x) - 25) rock = Math.max(rock, smooth(W.coastZ(x) - 25, W.coastZ(x), z));
+    const j = 0.92 + hash2(Math.floor(x / 7), Math.floor(z / 7)) * 0.16;
+    tint.setRGB(j, j, j * (0.96 + 0.08 * fbm(x * 0.004, z * 0.004)));
+    out[0] = 1 - dirt; out[1] = dirt; out[2] = rock;
+    return tint;
+  };
+  W.landUse = landUse;
+  const TILE = 48, lu = [0, 0, 0];
+  for (let tz = 0; tz < NZ; tz += TILE) for (let tx = 0; tx < NX; tx += TILE) {
+    const ex = Math.min(tx + TILE, NX), ez = Math.min(tz + TILE, NZ), w = ex - tx + 1, d = ez - tz + 1;
+    const pos = new Float32Array(w * d * 3), nor = new Float32Array(w * d * 3), col = new Float32Array(w * d * 3), mat = new Float32Array(w * d * 3), idx = [];
+    for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) {
+      const ix = tx + i, iz = tz + j, k = (j * w + i) * 3;
+      const x = X0 + ix * CS, z = Z0 + iz * CS, h = W.hAt(ix, iz), n = nrm(ix, iz);
+      pos[k] = x; pos[k + 1] = h; pos[k + 2] = z;
+      nor[k] = n[0]; nor[k + 1] = n[1]; nor[k + 2] = n[2];
+      const c = landUse(x, z, h, n[1], lu);
+      col[k] = c.r; col[k + 1] = c.g; col[k + 2] = c.b;
+      mat[k] = lu[0]; mat[k + 1] = lu[1]; mat[k + 2] = lu[2];
+    }
+    for (let j = 0; j < d - 1; j++) for (let i = 0; i < w - 1; i++) {
+      const a = j * w + i, b = a + 1, c = a + w, e = c + 1;
+      idx.push(a, c, b, b, c, e);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    g.setAttribute('aMat', new THREE.BufferAttribute(mat, 3));
+    g.setIndex(idx);
+    g.computeBoundingSphere();
+    const m = new THREE.Mesh(g, W.mats.terrain);
+    m.receiveShadow = true;
+    scene.add(m);
+  }
+}
+const ZSi = W => W.ZS;
+
+// ------------------------------------------------------------------
+function waterMaterial(W, params) {
+  const mat = new THREE.MeshStandardMaterial(params);
+  mat.onBeforeCompile = sh => {
+    W.worldPos(sh);
+    sh.uniforms.uTime = W.waterTime;
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform float uTime;')
+      .replace('#include <color_fragment>', `#include <color_fragment>
+      float wv = vn(vWPos.xz * 0.05 + uTime * 0.05) * 0.6 + vn(vWPos.xz * 0.2 - uTime * 0.12) * 0.4;
+      diffuseColor.rgb *= 0.86 + 0.24 * wv;`)
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+      vec2 wq = vWPos.xz;
+      vec3 wn = vec3(cos(wq.x * 0.19 + uTime * 1.5) * 0.5 + cos((wq.x + wq.y) * 0.53 + uTime * 2.3) * 0.3, 0.0,
+                     cos(wq.y * 0.15 - uTime * 1.1) * 0.5 + cos((wq.x - wq.y) * 0.41 - uTime * 1.9) * 0.3);
+      normal = normalize(normal + (viewMatrix * vec4(wn * 0.08, 0.0)).xyz);`);
+  };
+  mat.customProgramCacheKey = () => 'water' + (params.vertexColors ? 'v' : '');
+  return mat;
+}
+function buildWater(W, riverY, RIV0, RSTEP, riverZ1) {
+  const { scene } = W;
+  // sea
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000).rotateX(-Math.PI / 2), waterMaterial(W, { color: '#2d7fb0', roughness: 0.12, metalness: 0.1 }));
+  sea.position.set(0, W.SEA_Y, 4000);
+  sea.receiveShadow = true;
+  scene.add(sea);
+  // surf line along the cliff foot
+  {
+    const pos = [];
+    for (let x = W.X0 - 200; x < W.X1 + 200; x += 12) {
+      const z0 = W.coastZ(x) + 52, z1 = W.coastZ(x + 12) + 52;
+      pos.push(x, W.SEA_Y + 0.2, z0 - 5, x + 12, W.SEA_Y + 0.2, z1 - 5, x, W.SEA_Y + 0.2, z0 + 9, x, W.SEA_Y + 0.2, z0 + 9, x + 12, W.SEA_Y + 0.2, z1 - 5, x + 12, W.SEA_Y + 0.2, z1 + 9);
+    }
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.computeVertexNormals();
+    scene.add(new THREE.Mesh(g, new THREE.MeshBasicMaterial({ color: '#e8f4f6', transparent: true, opacity: 0.55, depthWrite: false })));
+  }
+  // creek: ribbon following the water level, white where it drops
+  const pos = [], col = [];
+  const cA = new THREE.Color('#5a9aa6'), cB = new THREE.Color('#3f7f8c'), foam = new THREE.Color('#f0fbfd');
+  const HW = 4.5;
+  let pL = null, pR = null;
+  for (let i = 0; i < riverY.length; i++) {
+    const z = RIV0 + i * RSTEP, rz = Math.min(z, W.RZ1 + 300), x = W.ravineX(rz);
+    const dx = W.ravineX(Math.min(z + 2, W.RZ1 + 300)) - W.ravineX(Math.min(z - 2, W.RZ1 + 300)), len = Math.hypot(dx, 4), nx = 4 / len, nz = -dx / len;
+    const y = riverY[i];
+    const hw = z > W.RZ1 - 60 ? 3.2 : HW;
+    const L = [x - nx * hw, y, z - nz * hw], Rr = [x + nx * hw, y, z + nz * hw];
+    if (pL) {
+      const drop = riverY[i - 1] - y;
+      const c = cA.clone().lerp(cB, clamp(fbm(z * 0.02, 1.7) + 0.5, 0, 1)).lerp(foam, smooth(0.9, 2.6, drop) * 0.9 + 0.1 * smooth(0.4, 0.9, drop));
+      for (const v of [pL, L, pR, pR, L, Rr]) { pos.push(...v); col.push(c.r, c.g, c.b); }
+    }
+    pL = L; pR = Rr;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  const m = new THREE.Mesh(g, waterMaterial(W, { vertexColors: true, roughness: 0.1, metalness: 0.05, transparent: true, opacity: 0.93 }));
+  m.receiveShadow = true;
+  scene.add(m);
+  // the creek falls off the sea cliff
+  const f = W.falls[W.falls.length - 1];
+  const top = riverY[riverY.length - 1];
+  const sheet = new THREE.Mesh(new THREE.PlaneGeometry(9, top - W.SEA_Y, 1, 8), new THREE.MeshLambertMaterial({ color: '#f2fbfd', transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
+  sheet.position.set(f.x, (top + W.SEA_Y) / 2, riverZ1 + 6);
+  scene.add(sheet);
+}
+
+// ------------------------------------------------------------------
+function buildStartAndTarget(W) {
+  const { scene, START_Y } = W;
+  const wood = new THREE.MeshLambertMaterial({ color: '#7a5634' });
+  const plank = new THREE.Mesh(new THREE.BoxGeometry(3, 0.3, 5), wood); plank.position.set(0, START_Y - 0.1, -1.6); scene.add(plank);
+  const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 4, 6).translate(0, 2, 0), new THREE.MeshLambertMaterial({ color: '#cccccc' }));
+  pole.position.set(2.2, START_Y, -2.5); scene.add(pole);
+  const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.6, 1).translate(0.8, 0, 0), new THREE.MeshLambertMaterial({ color: '#ff5a1f', side: THREE.DoubleSide }));
+  flag.position.set(2.2, START_Y + 3.4, -2.5); scene.add(flag);
+  W.startFlag = flag;
+  // landing: the football pitch in town (made flat by the road planner)
+  const { TX, TZ, PITCH_ROT } = W;
+  const y = W.groundH(TX, TZ) + 0.12;
+  const c = document.createElement('canvas'); c.width = 256; c.height = 384;
+  const g = c.getContext('2d');
+  for (let k = 0; k < 12; k++) { g.fillStyle = k % 2 ? '#5f9a3a' : '#6aa542'; g.fillRect(0, k * 32, 256, 32); }
+  g.strokeStyle = '#f4f4f0'; g.lineWidth = 4;
+  g.strokeRect(10, 10, 236, 364); g.beginPath(); g.moveTo(10, 192); g.lineTo(246, 192); g.stroke();
+  g.beginPath(); g.arc(128, 192, 36, 0, 7); g.stroke();
+  g.strokeRect(68, 10, 120, 50); g.strokeRect(68, 324, 120, 50);
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  const pitch = new THREE.Mesh(new THREE.PlaneGeometry(68, 102).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ map: t, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+  pitch.position.set(TX, y, TZ); pitch.rotation.y = PITCH_ROT; pitch.receiveShadow = true;
+  scene.add(pitch);
+  // landing target in the centre circle + goals
+  for (const [r0, r1, col] of [[0, 2.5, '#ffd23a'], [8, 10, '#e8382f']]) {
+    const m = new THREE.Mesh(new THREE.RingGeometry(r0, r1, 32).rotateX(-Math.PI / 2), new THREE.MeshLambertMaterial({ color: col, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 }));
+    m.position.set(TX, y + 0.02, TZ); scene.add(m);
+  }
+  const white = new THREE.MeshLambertMaterial({ color: '#f4f4f4' });
+  for (const s of [-1, 1]) {
+    const goal = new THREE.Group();
+    goal.add(new THREE.Mesh(new THREE.BoxGeometry(0.15, 2.4, 0.15).translate(-3.6, 1.2, 0), white), new THREE.Mesh(new THREE.BoxGeometry(0.15, 2.4, 0.15).translate(3.6, 1.2, 0), white), new THREE.Mesh(new THREE.BoxGeometry(7.4, 0.15, 0.15).translate(0, 2.4, 0), white));
+    const lx = 0, lz = s * 50;
+    goal.position.set(TX + lx * Math.cos(PITCH_ROT) + lz * Math.sin(PITCH_ROT), y, TZ - lx * Math.sin(PITCH_ROT) + lz * Math.cos(PITCH_ROT));
+    goal.rotation.y = PITCH_ROT;
+    scene.add(goal);
+  }
+}
+
+function buildIslands(W) {
+  const R = rng(77), FOG = new THREE.Color('#b9d1e4');
+  const P = [], C = [];
+  const add = (x, z, r, h) => {
+    const g = new THREE.ConeGeometry(r, h, 12, 4).toNonIndexed();
+    const p = g.attributes.position;
+    for (let k = 0; k < p.count; k++) { const yy = p.getY(k) + h / 2; const s = 1 + (R() - 0.5) * 0.25; p.setXYZ(k, p.getX(k) * s * (1 + yy / h * 0.3) + x, yy * (0.8 + R() * 0.3) + W.SEA_Y - 6, p.getZ(k) * s + z); }
+    g.computeVertexNormals();
+    for (let k = 0; k < p.count; k += 3) {
+      const yc = (p.getY(k) + p.getY(k + 1) + p.getY(k + 2)) / 3 - W.SEA_Y;
+      const c = new THREE.Color(yc < 10 ? '#cfc2a0' : yc < h * 0.75 ? '#5e7e3c' : '#8f8a7e').lerp(FOG, 0.35);
+      for (let q = 0; q < 3; q++) { P.push(p.getX(k + q), p.getY(k + q), p.getZ(k + q)); C.push(c.r, c.g, c.b); }
+    }
+  };
+  for (let i = 0; i < 6; i++) add(R.range(-5000, 5000), R.range(4500, 8000), R.range(400, 1100), R.range(60, 190));
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+  g.computeVertexNormals();
+  W.scene.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true })));
+}

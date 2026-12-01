@@ -26,7 +26,7 @@ export function createGrass({ heights, nx, nz, x0, z0, cs, colorMask, count = 30
     });
     for (const [a, b, c] of [[0, 1, 2], [2, 1, 3], [2, 3, 4]]) for (const k of [a, b, c]) { pos.push(out[k][0], out[k][1], out[k][2]); col.push(out[k][3]); }
   };
-  for (let i = 0; i < 4; i++) blade(i * 1.7 + Math.random() * 0.6, 0.25 + Math.random() * 0.25, 0.07, 0.75 + Math.random() * 0.5, [Math.random() * 0.4 - 0.2, Math.random() * 0.4 - 0.2]);
+  for (let i = 0; i < 3; i++) blade(i * 1.7 + Math.random() * 0.6, 0.25 + Math.random() * 0.25, 0.07, 0.75 + Math.random() * 0.5, [Math.random() * 0.4 - 0.2, Math.random() * 0.4 - 0.2]);
   const g = new THREE.InstancedBufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
   g.setAttribute('aT', new THREE.Float32BufferAttribute(col, 1));
@@ -73,11 +73,12 @@ export function createGrass({ heights, nx, nz, x0, z0, cs, colorMask, count = 30
       vec3 transformed = vec3(w.x + p.x, heightAt(w) - 0.05 + p.y, w.y + p.z);
       vGrass = cm.rgb * (0.85 + aInst.w * 0.3); vT = aT;`)
       .replace('#include <beginnormal_vertex>', 'vec3 objectNormal = vec3(0.0, 1.0, 0.0);');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n  normal = normalize(vNormal);');
     sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nvarying vec3 vGrass; varying float vT;')
       .replace('#include <color_fragment>', `#include <color_fragment>
       vec3 gc = vGrass * mix(0.45, 1.2, vT);
       float lg = dot(gc, vec3(0.299, 0.587, 0.114));
-      diffuseColor.rgb = mix(vec3(lg), gc, 0.68) * vec3(0.93, 0.96, 0.8);`);
+      diffuseColor.rgb = mix(vec3(lg), gc, 0.85) * vec3(0.86, 1.0, 0.8);`);
   };
   mat.customProgramCacheKey = () => 'grass';
   const mesh = new THREE.Mesh(g, mat);

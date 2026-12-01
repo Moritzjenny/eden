@@ -154,11 +154,14 @@ export function leafCards(H, R, clusters) {
   return finish(B);
 }
 
-export function createFoliageMaterial(timeUniform) {
+export function createFoliageMaterial(timeUniform, lod = null) {
   const mat = new THREE.MeshLambertMaterial({ map: paintAtlas(), vertexColors: true, alphaTest: 0.25, alphaToCoverage: true, side: THREE.DoubleSide });
   mat.onBeforeCompile = sh => {
     sh.uniforms.uTime = timeUniform;
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;')
+    if (lod) { sh.uniforms.uCam = lod.cam; sh.uniforms.uNear = lod.near; }
+    // foliage: light both sides of a card the same (no dark backs)
+    sh.fragmentShader = sh.fragmentShader.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\n  normal = normalize(vNormal);');
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nuniform float uTime;' + (lod ? '\nuniform vec3 uCam; uniform float uNear;' : ''))
       .replace('#include <begin_vertex>', `#include <begin_vertex>
       #ifdef USE_INSTANCING
       vec3 ip = instanceMatrix[3].xyz;
@@ -166,8 +169,9 @@ export function createFoliageMaterial(timeUniform) {
       float flut = sin(uTime * 6.0 + position.x * 3.0 + position.z * 2.0) * 0.04;
       transformed.x += sway * position.y * position.y * 0.0025 + flut * position.y * 0.1;
       transformed.z += sway * position.y * position.y * 0.0015;
+      ${lod ? 'if (distance(ip.xz, uCam.xz) > uNear) transformed = vec3(0.0, -1e5, 0.0);' : ''}
       #endif`);
   };
-  mat.customProgramCacheKey = () => 'foliage';
+  mat.customProgramCacheKey = () => 'foliage' + (lod ? 'lod' : '');
   return mat;
 }
