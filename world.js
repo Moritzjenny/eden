@@ -46,7 +46,12 @@ export function buildWorld({ scene, renderer, sunDir }) {
   };
   W.lineH = lineH;
   W.trajY = trajY;
-  const coastZ = x => COAST_Z + 45 * Math.sin(x / 310 + 0.6) + 25 * Math.sin(x / 120);
+  // the coast: gently waving cliffs, and a headland with a lighthouse sticking out into the sea
+  const CAPE = { x: 540, len: 250 };
+  const capeShape = x => 1 - smooth(55, 200, Math.abs(x - CAPE.x + 18 * Math.sin(x / 37)));
+  const coastZ = x => COAST_Z + 45 * Math.sin(x / 310 + 0.6) + 25 * Math.sin(x / 120) + CAPE.len * capeShape(x);
+  CAPE.z = coastZ(CAPE.x) - 62;
+  W.CAPE = CAPE;
   const SHELF_END = lineH(COAST_Z);
   const SEA_Y = SHELF_END - 135;
   W.SEA_Y = SEA_Y; W.coastZ = coastZ;
@@ -85,7 +90,24 @@ export function buildWorld({ scene, renderer, sunDir }) {
     return o;
   };
   W.BANDS = BANDS; W.bandZ = bandZ;
-  function baseHeight0(x, z) {
+  // the flanks of the valley: rock spurs with sharp, notched crests coming down towards the valley,
+  // couloirs between them. A saddle on the left lets the pass road in.
+  const flankMask = (x, z, dx, shelf) => {
+    let m = smooth(600, 860, Math.abs(dx)) * (1 - shelf) * smooth(40, 240, z);
+    if (dx < 0) m *= smooth(70, 190, Math.abs(z - 560));
+    return m;
+  };
+  function flankRelief(x, z, dx, shelf) {
+    const fl = flankMask(x, z, dx, shelf);
+    if (fl <= 0) return 0;
+    const u = Math.abs(dx) * 0.9 + z * 0.4 + 70 * fbm(x * 0.0035 + 9, z * 0.0035);
+    const crest = 1 - Math.abs(Math.sin(u / 190 * Math.PI));          // 1 on the crest line, 0 in the couloir
+    const amp = 80 + 70 * clamp(fbm(x * 0.0018 + 5, z * 0.0018) + 0.5, 0, 1);
+    const notch = 1 - 0.5 * smooth(0.5, 0.78, fbm(x * 0.012 + 3, z * 0.012 + 8) + 0.5);   // gaps in the crest
+    return fl * amp * (Math.pow(crest, 1.5) * notch - 0.25);
+  }
+  W.flankMask = (x, z) => flankMask(x, z, x - meander(z), smooth(ZS - 120, ZS + 60, z));
+  function baseHeightRaw(x, z) {
     const m = meander(z), dx = x - m;
     const calm = smooth(25, 180, Math.hypot(x, z));
     const shelf = smooth(ZS - 120, ZS + 60, z);
@@ -97,6 +119,9 @@ export function buildWorld({ scene, renderer, sunDir }) {
     h += Math.sin(z / 170 + fbm(x * 0.003, z * 0.003) * 3) * 5 * calm * (1 - shelf);
     h += fbm(x * 0.025 + 31, z * 0.025 - 7, 2) * 2.5 * calm;
     h += bandOffset(x, z);
+    h += flankRelief(x, z, dx, shelf);
+    // the knoll on the headland
+    { const dk = Math.hypot(x - CAPE.x, z - CAPE.z); if (dk < 120) h += 24 * (1 - smooth(14, 120, dk)); }
     // summit: rocky dome behind and beside the exit
     if (z < 120) h += Math.max(0, 1 - Math.hypot(x / 260, (z + 60) / 200)) * 55 * smooth(-10, 30, Math.abs(x) - 15);
     // outcrops: steep sides, rounded tops
@@ -109,6 +134,21 @@ export function buildWorld({ scene, renderer, sunDir }) {
       if (d < o.r + 12) h += o.h * (1 - smooth(o.r * 0.35, o.r, d)) * (0.7 + 0.45 * ridged(x * 0.035, z * 0.035, 3));
     }
     return h;
+  }
+  // a tarn on a rock bench at the foot of the right flank: a headwall behind it, in front a lip
+  // where the outlet falls over the edge
+  const LAKE = { x: meander(878) + 650, z: 878, r: 60, el: 1.15, y: 0 };
+  LAKE.y = baseHeightRaw(LAKE.x, LAKE.z) - 3;
+  const lakeD = (x, z) => Math.hypot(x - LAKE.x, (z - LAKE.z) * LAKE.el);
+  W.LAKE = LAKE; W.lakeD = lakeD;
+  function baseHeight0(x, z) {
+    const h = baseHeightRaw(x, z), d = lakeD(x, z);
+    if (d > LAKE.r + 75) return h;
+    if (d < LAKE.r) return LAKE.y - 0.3 - 7 * (1 - (d / LAKE.r) ** 2);
+    const down = smooth(-0.3, 0.3, (z - LAKE.z) / d);                        // 1 on the downhill side
+    const outlet = down > 0.9 && Math.abs(x - LAKE.x) < 7;
+    const shore = LAKE.y + (outlet ? -0.5 : Math.min(3.5, (d - LAKE.r) * 0.25));
+    return lerp(shore, h, smooth(LAKE.r + 14, lerp(LAKE.r + 62, LAKE.r + 34, down), d));
   }
   // the ravine: floor coming down in steps (waterfalls), steep rocky walls, forested upper slopes
   function ravineCut(x, z, h) {
@@ -283,11 +323,20 @@ export function buildWorld({ scene, renderer, sunDir }) {
   const riverYAt = z => { const i = clamp((z - RIV0) / RSTEP, 0, riverY.length - 1), i0 = Math.floor(i), i1 = Math.min(i0 + 1, riverY.length - 1); return lerp(riverY[i0], riverY[i1], i - i0); };
   const inCreek = (x, z) => z > RIV0 && z < riverZ1 && Math.abs(x - ravineX(Math.min(z, RZ1 + 300))) < (z > RZ1 - 60 ? 4 : 5.5);
   const inSea = (x, z) => z > coastZ(x) - 20 && W.groundH(x, z) < SEA_Y;
-  const waterAt = (x, z) => inCreek(x, z) ? riverYAt(z) : z > COAST_Z - 120 ? SEA_Y : -Infinity;
+  const inLake = (x, z) => lakeD(x, z) < LAKE.r + 4 && W.groundH(x, z) < LAKE.y;
+  const waterAt = (x, z) => inCreek(x, z) ? riverYAt(z) : inLake(x, z) ? LAKE.y : z > COAST_Z - 120 ? SEA_Y : -Infinity;
+  W.inLake = inLake;
+  // the outlet of the tarn falls over the lip
+  {
+    const zl = LAKE.z + (LAKE.r + 15) / LAKE.el;
+    let zf = zl + 6; while (zf < zl + 60 && W.groundH(LAKE.x, zf) - W.groundH(LAKE.x, zf + 6) > 3) zf += 3;
+    LAKE.fall = { x: LAKE.x, z0: zl, z1: zf, y1: W.groundH(LAKE.x, zf) };
+    falls.splice(falls.length - 1, 0, { x: LAKE.x, y: LAKE.fall.y1 + 0.5, z: zf - 2 });
+  }
   W.groundOrWater = (x, z) => Math.max(W.groundH(x, z), waterAt(x, z));
   W.isWater = (x, z) => W.groundH(x, z) < waterAt(x, z);
   W.inSea = inSea;
-  W.waterName = (x, z) => inSea(x, z) ? 'Ab ins Meer' : 'Ab in den Bach';
+  W.waterName = (x, z) => inSea(x, z) ? 'Ab ins Meer' : inLake(x, z) ? 'Ab in den See' : 'Ab in den Bach';
   W.falls = falls; W.riverYAt = riverYAt; W.inCreek = inCreek;
   W.slopeAt = (x, z) => { const e = 4; return Math.hypot(W.groundH(x + e, z) - W.groundH(x - e, z), W.groundH(x, z + e) - W.groundH(x, z - e)) / (2 * e); };
 
@@ -316,6 +365,8 @@ export function buildWorld({ scene, renderer, sunDir }) {
     if (c) f += 0.45 * (1 - smooth(c.s.rw, c.s.rw + 90, c.d));
     f -= 0.7 * (1 - smooth(140, 380, z));                 // alpine: open ground near the top
     f -= 0.6 * smooth(ZS - 60, ZS + 60, z);               // terrace: gardens, not forest
+    { const dl = lakeD(x, z); if (dl < LAKE.r + 90) f += 0.55 * smooth(LAKE.r + 6, LAKE.r + 22, dl) * (1 - smooth(LAKE.r + 40, LAKE.r + 90, dl)) * smooth(-0.2, 0.5, (LAKE.z - z) / dl); }   // woods behind the tarn
+    f -= 1.3 * smooth(960, 1050, W.groundH(x, z));        // tree line
     return f;
   };
 
@@ -335,6 +386,7 @@ export function buildWorld({ scene, renderer, sunDir }) {
   buildRocks(W);
   buildForest(W);
   buildStartAndTarget(W);
+  buildLighthouse(W);
   buildIslands(W);
 
   W.autoPathX = z => z < RZ0 - 80 ? lerp(0, ravineX(RZ0), smooth(0, RZ0, z)) : ravineX(Math.min(z, RZ1));
@@ -374,9 +426,9 @@ function makeMaterials(W) {
   terrain.onBeforeCompile = sh => {
     worldPos(sh);
     Object.assign(sh.uniforms, { tGrass: { value: tex.grass }, tDirt: { value: tex.dirt }, tRock: { value: tex.rock } });
-    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec3 aMat; varying vec3 vMat; varying vec3 vWN;')
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', '#include <common>\nattribute vec4 aMat; varying vec4 vMat; varying vec3 vWN;')
       .replace('#include <defaultnormal_vertex>', '#include <defaultnormal_vertex>\n  vMat = aMat; vWN = normalize(mat3(modelMatrix) * objectNormal);');
-    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D tGrass, tDirt, tRock; varying vec3 vMat; varying vec3 vWN;')
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', '#include <common>\nuniform sampler2D tGrass, tDirt, tRock; varying vec4 vMat; varying vec3 vWN;')
       .replace('#include <color_fragment>', `#include <color_fragment>
       vec2 q = vWPos.xz;
       float dist = length(vWPos - cameraPosition);
@@ -387,7 +439,7 @@ function makeMaterials(W) {
       vec3 rock = texture2D(tRock, vWPos.zy * 0.045).rgb * an.x + texture2D(tRock, q * 0.045).rgb * an.y + texture2D(tRock, vWPos.xy * 0.045).rgb * an.z;
       rock = mix(rock, texture2D(tRock, vWPos.xy * 0.009 + vWPos.zy * 0.006).rgb, 0.35) * vec3(0.86, 0.88, 0.92);
       float steep = smoothstep(0.78, 0.55, vWN.y);
-      vec3 w = vMat;
+      vec3 w = vMat.xyz;
       w.z = max(w.z, steep);
       // break the borders up with noise
       float nb = vn(q * 0.08) * 0.5 + vn(q * 0.35) * 0.3;
@@ -397,9 +449,14 @@ function makeMaterials(W) {
       col = mix(col, rock, w.z);
       float lc = dot(col, vec3(0.299, 0.587, 0.114));
       col = mix(vec3(lc), col, 0.82);
+      // snow: lies on everything that is not too steep, patchy at its lower edge
+      float sn = vMat.w * smoothstep(0.42, 0.7, vWN.y);
+      sn = clamp(sn + (nb - 0.42) * 0.9 * step(0.03, sn) * (1.0 - sn), 0.0, 1.0);
+      col = mix(col, vec3(0.73, 0.76, 0.81) * (0.93 + 0.12 * vn(q * 0.04)), sn);
+      totalEmissiveRadiance += vec3(0.13, 0.17, 0.25) * sn;      // snow in the shade is still bright (sky light)
       diffuseColor.rgb = col * diffuseColor.rgb * 1.3;`);
   };
-  terrain.customProgramCacheKey = () => 'terrain3';
+  terrain.customProgramCacheKey = () => 'terrain5';
 
   // textured standard-ish materials for man-made things
   const lam = (map, opts = {}) => new THREE.MeshLambertMaterial({ map, ...opts });
@@ -443,8 +500,9 @@ function buildTerrain(W) {
     const l = Math.hypot(dx, 2 * CS, dz);
     return [-dx / l, 2 * CS / l, -dz / l];
   };
-  // per-vertex land use: tint + weights (grass, dirt, rock)
+  // per-vertex land use: tint + weights (grass, dirt, rock, snow)
   const tint = new THREE.Color();
+  const FIELD = { rape: new THREE.Color(1.45, 1.25, 0.35), crop: new THREE.Color(0.7, 0.95, 0.62), plowed: new THREE.Color(0.95, 0.8, 0.68), wheat: new THREE.Color(1.3, 1.12, 0.62) };
   const landUse = (x, z, h, ny, out) => {
     let dirt = 0, rock = 0;
     const fd = W.forestDens(x, z);
@@ -461,14 +519,27 @@ function buildTerrain(W) {
     if (z > W.coastZ(x) - 25) rock = Math.max(rock, smooth(W.coastZ(x) - 25, W.coastZ(x), z));
     const j = 0.92 + hash2(Math.floor(x / 7), Math.floor(z / 7)) * 0.16;
     tint.setRGB(j, j, j * (0.96 + 0.08 * fbm(x * 0.004, z * 0.004)));
+    // the terrace: a patchwork of fields between the streets
+    const cz0 = W.coastZ(x), fieldZone = smooth(W.ZS + 40, W.ZS + 100, z) * (1 - smooth(cz0 - 70, cz0 - 40, z));
+    if (fieldZone > 0.5 && rd > 16 && fd < 0.3 && !(Math.abs(x - W.TX) < 60 && Math.abs(z - W.TZ) < 45) && d > 22) {
+      const fx = x * 0.94 + z * 0.34, fz = -x * 0.34 + z * 0.94;
+      const kind = hash2(Math.floor(fx / 74) * 7 + 3, Math.floor(fz / 46) * 13 + 1);
+      const ex = Math.abs(fx / 74 - Math.floor(fx / 74) - 0.5) * 74, ez = Math.abs(fz / 46 - Math.floor(fz / 46) - 0.5) * 46;
+      const inner = smooth(0, 5, Math.min(37 - ex, 23 - ez));       // grass strip between the fields
+      if (kind < 0.2) { tint.lerp(FIELD.rape, inner); dirt *= 1 - inner; }
+      else if (kind < 0.38) { tint.lerp(FIELD.crop, inner); dirt *= 1 - inner; }
+      else if (kind < 0.52) { tint.lerp(FIELD.plowed, inner); dirt = Math.max(dirt, inner * 0.95); }
+      else if (kind < 0.66) { tint.lerp(FIELD.wheat, inner); dirt *= 1 - inner; }
+    }
     out[0] = 1 - dirt; out[1] = dirt; out[2] = rock;
+    out[3] = smooth(1000, 1085, h + 55 * fbm(x * 0.006 + 70, z * 0.006));   // snow line
     return tint;
   };
   W.landUse = landUse;
-  const TILE = 48, lu = [0, 0, 0];
+  const TILE = 48, lu = [0, 0, 0, 0];
   for (let tz = 0; tz < NZ; tz += TILE) for (let tx = 0; tx < NX; tx += TILE) {
     const ex = Math.min(tx + TILE, NX), ez = Math.min(tz + TILE, NZ), w = ex - tx + 1, d = ez - tz + 1;
-    const pos = new Float32Array(w * d * 3), nor = new Float32Array(w * d * 3), col = new Float32Array(w * d * 3), mat = new Float32Array(w * d * 3), idx = [];
+    const pos = new Float32Array(w * d * 3), nor = new Float32Array(w * d * 3), col = new Float32Array(w * d * 3), mat = new Float32Array(w * d * 4), idx = [];
     for (let j = 0; j < d; j++) for (let i = 0; i < w; i++) {
       const ix = tx + i, iz = tz + j, k = (j * w + i) * 3;
       const x = X0 + ix * CS, z = Z0 + iz * CS, h = W.hAt(ix, iz), n = nrm(ix, iz);
@@ -476,7 +547,8 @@ function buildTerrain(W) {
       nor[k] = n[0]; nor[k + 1] = n[1]; nor[k + 2] = n[2];
       const c = landUse(x, z, h, n[1], lu);
       col[k] = c.r; col[k + 1] = c.g; col[k + 2] = c.b;
-      mat[k] = lu[0]; mat[k + 1] = lu[1]; mat[k + 2] = lu[2];
+      const k4 = (j * w + i) * 4;
+      mat[k4] = lu[0]; mat[k4 + 1] = lu[1]; mat[k4 + 2] = lu[2]; mat[k4 + 3] = lu[3];
     }
     for (let j = 0; j < d - 1; j++) for (let i = 0; i < w - 1; i++) {
       const a = j * w + i, b = a + 1, c = a + w, e = c + 1;
@@ -486,7 +558,7 @@ function buildTerrain(W) {
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
     g.setAttribute('color', new THREE.BufferAttribute(col, 3));
-    g.setAttribute('aMat', new THREE.BufferAttribute(mat, 3));
+    g.setAttribute('aMat', new THREE.BufferAttribute(mat, 4));
     g.setIndex(idx);
     g.computeBoundingSphere();
     const m = new THREE.Mesh(g, W.mats.terrain);
@@ -522,6 +594,18 @@ function buildWater(W, riverY, RIV0, RSTEP, riverZ1) {
   sea.position.set(0, W.SEA_Y, 4000);
   sea.receiveShadow = true;
   scene.add(sea);
+  // the tarn and its outlet fall
+  {
+    const lk = W.LAKE;
+    const lake = new THREE.Mesh(new THREE.CircleGeometry(lk.r + 9, 48).rotateX(-Math.PI / 2), waterMaterial(W, { color: '#2b8d9a', roughness: 0.08, metalness: 0.15 }));
+    lake.scale.set(1, 1, 1 / lk.el); lake.position.set(lk.x, lk.y, lk.z); lake.receiveShadow = true;
+    scene.add(lake);
+    const f = lk.fall, hgt = lk.y - f.y1, len = Math.hypot(f.z1 - f.z0, hgt);
+    const sheet = new THREE.Mesh(new THREE.PlaneGeometry(6.5, len, 1, 6), new THREE.MeshLambertMaterial({ color: '#f2fbfd', transparent: true, opacity: 0.82, side: THREE.DoubleSide }));
+    sheet.position.set(f.x, (lk.y + f.y1) / 2, (f.z0 + f.z1) / 2 + 1.5);
+    sheet.rotation.x = -Math.atan2(f.z1 - f.z0, hgt);
+    scene.add(sheet);
+  }
   // surf line along the cliff foot
   {
     const pos = [];
@@ -603,6 +687,26 @@ function buildStartAndTarget(W) {
     goal.rotation.y = PITCH_ROT;
     scene.add(goal);
   }
+}
+
+function buildLighthouse(W) {
+  const { x, z } = W.CAPE, y = W.groundH(x, z) - 0.5;
+  const white = new THREE.MeshLambertMaterial({ color: '#f4f2ec' }), red = new THREE.MeshLambertMaterial({ color: '#d8382c' });
+  const dark = new THREE.MeshLambertMaterial({ color: '#30343a' }), glass = new THREE.MeshLambertMaterial({ color: '#fff3b0', emissive: '#ffd860', emissiveIntensity: 0.9 });
+  const g = new THREE.Group();
+  const H = 26, r0 = 3.4, r1 = 2.3;
+  const seg = (y0, y1, mat) => { const a = lerp(r0, r1, y0 / H), b = lerp(r0, r1, y1 / H); const m = new THREE.Mesh(new THREE.CylinderGeometry(b, a, y1 - y0, 14).translate(0, (y0 + y1) / 2, 0), mat); m.castShadow = true; g.add(m); };
+  seg(0, 7, white); seg(7, 11, red); seg(11, 17, white); seg(17, 21, red); seg(21, H, white);
+  const add = (geo, mat) => { const m = new THREE.Mesh(geo, mat); m.castShadow = true; g.add(m); };
+  add(new THREE.CylinderGeometry(3.3, 3.3, 0.5, 14).translate(0, H + 0.25, 0), dark);                 // gallery
+  add(new THREE.CylinderGeometry(1.7, 1.7, 3, 10).translate(0, H + 2, 0), glass);                     // lantern
+  add(new THREE.ConeGeometry(2.3, 2.4, 10).translate(0, H + 4.7, 0), red);
+  add(new THREE.BoxGeometry(9, 4.5, 6).translate(7.5, 2.25, 0), white);                               // keeper's house
+  add(new THREE.BoxGeometry(9.6, 0.5, 6.6).translate(7.5, 4.75, 0), red);
+  g.position.set(x, y, z);
+  W.scene.add(g);
+  W.addOb(x, z, 3.8, y + H + 6, 'Leuchtturm');
+  W.addBox(x + 7.5, y + 2.5, z, 4.5, 2.7, 3, 0, 'Haus');
 }
 
 function buildIslands(W) {

@@ -63,7 +63,7 @@ export const reachLeft = (hT, d) => (hT - 12) * 2.85 - (d - 40);
 // After the last bridge: leave the ravine and glide straight for the pitch at best glide, flare when the
 // canopy can only just make it (plus this bot's margin), open, steer the canopy (S-turns while too high)
 // and flare onto the aim point.
-export function flyHome(W, S, iLeave, aimX, aimZ, margin) {
+export function flyHome(W, S, iLeave, aimX, aimZ, margin, sTurn0 = 1) {
   const out = S.slice(0, iLeave + 1), a = S[iLeave];
   const gT = W.groundH(W.TX, W.TZ);
   let { x, y, z, h, b: bank, t, s } = a;
@@ -90,7 +90,7 @@ export function flyHome(W, S, iLeave, aimX, aimZ, margin) {
   const openAgl = y - W.groundOrWater(x, z);
   // canopy (the player's canopy model)
   let vx = Math.sin(h) * Math.cos(st.gam) * st.V, vy = Math.sin(st.gam) * st.V, vz = Math.cos(h) * Math.cos(st.gam) * st.V;
-  let ct = 0, br = 0, cb = 0, sTurn = 1, sTurnT = 0, landed = false;
+  let ct = 0, br = 0, cb = 0, sTurn = sTurn0, sTurnT = 0, landed = false;
   for (let it = 0; it < 30 * 150; it++) {
     ct += DT;
     const dx = aimX - x, dz = aimZ - z, d = Math.hypot(dx, dz);
@@ -152,21 +152,24 @@ export function buildRace(W, PC, scene) {
     }
     // ... then home: aim so that the touchdown lands in the circle (a few shots, correcting the aim point)
     let best = null;
-    for (const fd of [def.margin, def.margin + 30, def.margin + 60, def.margin + 100, def.margin + 150]) {
-      // each bot has its own spot in the circle (so they don't land on top of each other)
-      const px = W.TX + def.land[0], pz = W.TZ + def.land[1];
-      let ax = px, az = pz;
-      for (let k = 0; k < 6; k++) {
-        const r = flyHome(W, tr.samples, iLeave, ax, az, fd);
-        r.hit = r.water ? { kind: 'Wasser', z: r.z } : collides(W, r.samples, iLeave);
-        r.fd = fd;
-        const off = Math.hypot(r.x - px, r.z - pz);
-        const score = off + (r.hit ? 1000 : 0) + (r.landed ? 0 : 2000);
-        if (!best || score < best.score) { best = r; best.score = score; }
-        if (off < 2 || r.hit) break;
-        ax += px - r.x; az += pz - r.z;
+    const px = W.TX + def.land[0], pz = W.TZ + def.land[1];      // each bot has its own spot in the circle
+    search:
+    for (const fd of [def.margin, def.margin + 12, def.margin + 30, def.margin + 60, def.margin + 100, def.margin + 150]) {
+      for (const sg of [1, -1]) {            // first S-turn to the left or to the right: two different approaches
+        let ax = px, az = pz;
+        for (let k = 0; k < 6; k++) {
+          const r = flyHome(W, tr.samples, iLeave, ax, az, fd, sg);
+          r.hit = r.water ? { kind: 'Wasser', z: r.z } : collides(W, r.samples, iLeave);
+          r.fd = fd;
+          const off = Math.hypot(r.x - px, r.z - pz);
+          const score = off + (r.hit ? 1000 : 0) + (r.landed ? 0 : 2000);
+          if (!best || score < best.score) { best = r; best.score = score; }
+          if (r.hit) { W.raceLog.push(`${def.name} m${fd}/${sg}: ${r.hit.kind}@z${Math.round(r.hit.z)}`); break; }
+          if (off < 2) break;
+          ax += px - r.x; az += pz - r.z;
+        }
+        if (best.score < 5) break search;
       }
-      if (best.score < 5) break;
     }
     W.raceLog.push(`${def.name} home: margin ${best.fd} open ${Math.round(best.openAgl)}m agl, miss ${best.miss.toFixed(1)}m, ${best.hit ? best.hit.kind + '@z' + Math.round(best.hit.z) : 'frei'}, ${best.tdT.toFixed(1)}s`);
     const S = best.samples;

@@ -711,6 +711,9 @@ function step(dt) {
     }
   }
 
+  // skimming the tarn
+  if (state === 'fly' && overWater && agl < 14 && !P.nearIds.has('lake') && W.inLake(P.pos.x, P.pos.z)) { P.nearIds.add('lake'); bonus(400, 'TIEF ÜBER DEN SEE!'); }
+
   if ((state === 'fly' || state === 'canopy') && MODE === 'race') raceStep();
   if (state === 'fly' && MODE === 'race' && AUTO) PC.check(prevX, prevY, prevZ, P.pos.x, P.pos.y, P.pos.z);   // the (hidden) rings guide the test autopilot
   if (state === 'fly' && MODE === 'rings') {
@@ -775,7 +778,7 @@ function step(dt) {
   } else if (state === 'canopy') {
     if (agl < 0.4) {
       P.pos.y = g;
-      if (overWater) return crash(inSea(P.pos.x, P.pos.z) ? 'Wasserlandung im Meer' : 'Wasserlandung im Bach');
+      if (overWater) return crash(inSea(P.pos.x, P.pos.z) ? 'Wasserlandung im Meer' : W.inLake(P.pos.x, P.pos.z) ? 'Wasserlandung im See' : 'Wasserlandung im Bach');
       if (P.canopyT < 1.4 && P.vel.length() > 14) return crash('Zu spät gezogen');
       const vs = -P.vel.y, hs = Math.hypot(P.vel.x, P.vel.z);
       return land(vs < 2.6 && hs < 7.5 ? 2 : vs < 4.6 ? 1 : 0, hitOb ? hitOb.kind : null);

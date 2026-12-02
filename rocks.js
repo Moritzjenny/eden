@@ -33,10 +33,12 @@ export function buildRocks(W) {
   const GEO = { block: rockGeo(R, 3), block2: rockGeo(R, 4, 0.14), slab: rockGeo(R, 2, 0.06), column: rockGeo(R, 8, 0.12, 2) };
   const items = { block: [], block2: [], slab: [], column: [] };
   const q = new THREE.Quaternion(), e = new THREE.Euler(), sv = new THREE.Vector3(), pv = new THREE.Vector3();
-  const TINTS = ['#d8dade', '#cfd2d6', '#c9c6c0', '#dfe0e2', '#bfc3c8'];
+  const TINTS = ['#d8dade', '#cfd2d6', '#c9c6c0', '#dfe0e2', '#bfc3c8'], SNOWY = new THREE.Color(1.5, 1.56, 1.68);
   const put = (kind, x, y, z, sx, sy, sz, yaw, tilt = 0.08) => {
     const m = new THREE.Matrix4().compose(pv.set(x, y, z), q.setFromEuler(e.set((R() - 0.5) * tilt, yaw, (R() - 0.5) * tilt)), sv.set(sx, sy, sz));
-    items[kind].push({ x, z, m, c: new THREE.Color(R.pick(TINTS)).multiplyScalar(R.range(0.85, 1.05)) });
+    const c = new THREE.Color(R.pick(TINTS)).multiplyScalar(R.range(0.85, 1.05));
+    if (y > 1030) c.lerp(SNOWY, smooth(1030, 1090, y) * (0.75 + 0.25 * Math.abs(Math.sin(x * 12.9898 + z * 78.233))));      // snowed-in rock above the snow line
+    items[kind].push({ x, z, m, c });
   };
   const { NX, NZ, X0, Z0, CS, HF } = W, N1 = NX + 1;
   // nearest canyon centre line point (main ravine or one of the cuts) with its floor half width
@@ -171,6 +173,17 @@ export function buildRocks(W) {
     const cu = -cover + 16;
     W.addBox(x + ax * cu, roofY, z + az * cu, 22, TH / 2 + 0.5, 15, rot, 'Felsdach');
     W.addGate(x, z, rot, 12, floor - 5, roofY - TH / 2 - 1, 'UNTER DEM FELSDACH!', 350);
+  }
+
+  // ---------- sea stacks off the cliffs ----------
+  let stacks = 0;
+  for (const [x, off, r, h] of [[-860, 120, 12, 66], [-470, 95, 15, 84], [-400, 190, 9, 48], [-60, 230, 10, 56], [330, 100, 16, 98], [410, 185, 11, 62], [500, 290, 8, 40], [880, 140, 13, 76], [960, 230, 9, 44]]) {
+    const z = W.coastZ(x) + 55 + off, y0 = W.SEA_Y - 10, H = h + 10;
+    put('column', x, y0 + H / 2, z, r * 2, H, r * R.range(1.6, 2.1), R() * Math.PI, 0.05);
+    put('block', x + R.range(-1.5, 1.5), y0 + H + 1.5, z + R.range(-1.5, 1.5), r * 2.3, 4, r * 2.1, R() * Math.PI, 0.1);
+    for (let k = 0; k < 3; k++) { const a = R() * 6.28, d = r * R.range(1.2, 2.2), s = r * R.range(0.5, 0.9); put('block2', x + Math.sin(a) * d, W.SEA_Y + s * 0.2, z + Math.cos(a) * d, s * 1.6, s, s * 1.3, R() * Math.PI, 0.3); }
+    W.addOb(x, z, r * 1.05, W.SEA_Y + h + 4, 'Felsnadel');
+    stacks++;
   }
 
   // ---------- meshes ----------

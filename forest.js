@@ -1,5 +1,5 @@
 import * as THREE from './vendor/three.module.min.js';
-import { clamp, lerp, smooth, rng, fbm } from './util.js';
+import { clamp, lerp, smooth, rng, fbm, hash2 } from './util.js';
 import { spruceCards, leafCards, createFoliageMaterial } from './trees.js';
 import { jitterGeo, addChunked } from './geom.js';
 import { createGrass } from './grass.js';
@@ -80,12 +80,14 @@ export function buildForest(W) {
   const STEP = 7.5;
   const blds = W.buildings || [];
   const nearBuilding = (x, z) => { for (const b of blds) if (Math.abs(b.x - x) < b.r + 5 && Math.abs(b.z - z) < b.r + 5) return true; return false; };
-  for (let z = W.Z0 + 20; z < W.Z1 - 20; z += STEP) for (let x = W.X0 + 15; x < W.X1 - 15; x += STEP) {
-    const px = x + (R() - 0.5) * STEP * 0.9, pz = z + (R() - 0.5) * STEP * 0.9;
+  // every grid cell has its own random numbers, so changing the terrain somewhere leaves the forest elsewhere as it is
+  for (let cj = 0, z = W.Z0 + 20; z < W.Z1 - 20; z += STEP, cj++) for (let ci = 0, x = W.X0 + 15; x < W.X1 - 15; x += STEP, ci++) {
+    let hk = 0; const rr = () => hash2(ci * 16 + (hk++), cj * 16 + 5);
+    const px = x + (rr() - 0.5) * STEP * 0.9, pz = z + (rr() - 0.5) * STEP * 0.9;
     const f = W.forestDens(px, pz);
     let p = smooth(0.28, 0.55, f) * 0.9 + 0.012;          // forests + the odd lone tree
     if (pz < 120) p *= 0.15;
-    if (R() > p) continue;
+    if (rr() > p) continue;
     if (Math.hypot(px, pz) < 120 || pz > W.coastZ(px) - 30) continue;
     if (W.roadDist(px, pz) < 9.5) continue;
     const rd = W.ravDist(px, pz);
@@ -94,14 +96,14 @@ export function buildForest(W) {
     if (Math.abs(px - W.TX) < 64 && Math.abs(pz - W.TZ) < 48) continue;
     const sl = W.slopeAt(px, pz);
     const deep = W.cutDepth(px, pz);
-    if (deep > 6 && R() < 0.55) continue;
+    if (deep > 6 && rr() < 0.55) continue;
     if (sl > (deep > 3 || (pz > W.RZ0 && rd < 90) ? 1.7 : 1.05) || W.isWater(px, pz)) continue;
     if (nearBuilding(px, pz)) continue;
     const y = W.groundH(px, pz);
     const low = pz > W.ZS - 200;
-    const type = low ? (R() < 0.75 ? 2 : 0) : (R() < 0.14 ? 2 : R() < 0.45 ? 1 : 0);
-    const s = R.range(0.85, 1.55) * (pz < 400 ? 0.8 : 1);
-    trees.push({ x: px, y, z: pz, s, type, r: R() * Math.PI * 2 });
+    const type = low ? (rr() < 0.75 ? 2 : 0) : (rr() < 0.14 ? 2 : rr() < 0.45 ? 1 : 0);
+    const s = (0.85 + rr() * 0.7) * (pz < 400 ? 0.8 : 1);
+    trees.push({ x: px, y, z: pz, s, type, r: rr() * Math.PI * 2 });
   }
   W.treeCount = trees.length;
 
@@ -165,11 +167,13 @@ export function buildForest(W) {
       }
     }
     for (let t = 0; t < 40000 && rocks.length < 2400; t++) {
+      let hk = 0; const R = () => hash2(t * 8 + (hk++), 911); R.range = (a, b) => a + R() * (b - a);   // own numbers per try: stays put when the terrain changes elsewhere
       const x = R.range(W.X0 + 30, W.X1 - 30), z = R.range(W.Z0 + 60, W.ZS);
       if (W.roadDist(x, z) < 10 || Math.hypot(x, z) < 50) continue;
       const rd = W.ravDist(x, z);
       { const cn = W.cutNear(x, z); if (cn && cn.d < cn.s.fw + 5) continue; }
       const inCreek = z > W.RZ0 + 40 && rd < 13;
+      if (z > W.RZ0 && rd < 26 && W.groundH(x, z) > W.groundH(W.ravineX(z), z) + 5) continue;      // boulders in the creek bed, but none sticking out of the ravine walls next to the flight line
       const onOut = W.OUT.some(o => Math.hypot(x - o.x, z - o.z) < o.r * 1.2);
       const scree = W.slopeAt(x, z) > 0.55 || z < 350 || onOut;
       const p = inCreek ? 1 : scree ? 0.25 : 0.03;
@@ -184,12 +188,12 @@ export function buildForest(W) {
   // ---------- grass carpet around the camera ----------
   {
     const { NX, NZ, X0, Z0, CS } = W;
-    const cm = new Uint8Array((NX + 1) * (NZ + 1) * 4), lu = [0, 0, 0], base = new THREE.Color('#71913a'), dry = new THREE.Color('#9b9a52');
+    const cm = new Uint8Array((NX + 1) * (NZ + 1) * 4), lu = [0, 0, 0, 0], base = new THREE.Color('#71913a'), dry = new THREE.Color('#9b9a52');
     for (let iz = 0; iz <= NZ; iz++) for (let ix = 0; ix <= NX; ix++) {
       const x = X0 + ix * CS, z = Z0 + iz * CS, h = W.hAt(ix, iz);
       const dx = W.hAt(ix + 1, iz) - W.hAt(ix - 1, iz), dz = W.hAt(ix, iz + 1) - W.hAt(ix, iz - 1), ny = 2 * CS / Math.hypot(dx, 2 * CS, dz);
       W.landUse(x, z, h, ny, lu);
-      let m = lu[0] * (1 - lu[2]) * smooth(0.72, 0.85, ny);
+      let m = lu[0] * (1 - lu[2]) * (1 - smooth(0.15, 0.5, lu[3])) * smooth(0.72, 0.85, ny);
       if (W.roadDist(x, z) < 8 || W.isWater(x, z)) m = 0;
       col.copy(base).lerp(dry, clamp(fbm(x * 0.01, z * 0.01) + 0.3, 0, 1) * 0.5);
       col.convertLinearToSRGB();
