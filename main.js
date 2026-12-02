@@ -816,8 +816,9 @@ function sampleAt(t, out) {
   return out;
 }
 // stationary cameras along the line, all of them track the pilot (pan + zoom)
-const CAM_MODES = ['side', 'ahead', 'below', 'high', 'tele'];
-const MODE_NAMES = { side: 'Streckenrand', ahead: 'Frontal', below: 'Boden-Cam', high: 'Hang-Cam', tele: 'Tele' };
+const CAM_MODES = ['side', 'ahead', 'below', 'high', 'tele', 'behind'];
+const MODE_NAMES = { side: 'Streckenrand', ahead: 'Frontal', below: 'Boden-Cam', high: 'Hang-Cam', tele: 'Tele', behind: 'Hinterher' };
+const MODE_FOV = { side: 58, ahead: 50, below: 84, high: 62, tele: 30, behind: 56 };
 function buildClips(crashed) {
   if (REC.length < 40) return [];
   const t0 = REC[0].t + 6, tEnd = REC[REC.length - 1].t;
@@ -843,8 +844,8 @@ function buildClips(crashed) {
     picked.push({ t: lo.t, label: `${Math.round(lo.agl)} m über Grund` });
   }
   picked.sort((a, b) => a.t - b.t);
-  const clips = picked.map(c => ({ key: c.t, start: Math.max(REC[0].t, c.t - 2.2), end: Math.min(tEnd, c.t + 1.6), label: c.label, speed: srand() < 0.5 ? 0.45 : 1 }));
-  if (crashed) clips.push({ key: tEnd, start: Math.max(REC[0].t, tEnd - 2.8), end: tEnd, label: 'CRASH: ' + P.cause, speed: 0.35, crash: true });
+  const clips = picked.map(c => ({ key: c.t, start: Math.max(REC[0].t, c.t - 3.2), end: Math.min(tEnd, c.t + 2.6), label: c.label, speed: 1 }));
+  if (crashed) clips.push({ key: tEnd, start: Math.max(REC[0].t, tEnd - 4), end: tEnd, label: 'CRASH: ' + P.cause, speed: 1, crash: true });
   let prev = '';
   for (const c of clips) {
     c.mode = pick(CAM_MODES.filter(m => m !== prev)); prev = c.mode;
@@ -865,30 +866,49 @@ function beginClip() {
   const c = replay.clips[replay.i];
   replay.t = c.start;
   const k = sampleAt(c.key, {});
-  const fx = Math.sin(k.h), fz = Math.cos(k.h), rx = -fz, rz = fx, [r0, r1, r2] = c.r, sd = c.side;
-  let lat, ahead, up;
-  switch (c.mode) {
-    case 'side': lat = 45 + r0 * 50; ahead = r1 * 25; up = -2 + r2 * 12; break;         // pilot sweeps past
-    case 'ahead': lat = 10 + r0 * 25; ahead = 100 + r1 * 70; up = 2 + r2 * 10; break;   // pilot comes straight at us
-    case 'below': lat = 3 + r0 * 8; ahead = 18 + r1 * 18; up = null; break;             // on the ground, pilot overhead
-    case 'high': lat = 60 + r0 * 50; ahead = -10 + r1 * 40; up = 35 + r2 * 30; break;   // up on the slope
-    default: lat = 180 + r0 * 140; ahead = 30 + r1 * 60; up = 15 + r2 * 35;             // far away, long lens
-  }
-  const f = replay.fixed.set(k.x + rx * sd * lat + fx * ahead, 0, k.z + rz * sd * lat + fz * ahead);
-  const gy = groundOrWater(f.x, f.z);
-  f.y = up === null ? gy + 1.4 : Math.max(gy + 2.5, k.y + up);
-  // keep the key moment in sight: raise the camera over terrain in between
-  for (let it = 0; it < 12; it++) {
-    let blocked = false;
-    for (let s2 = 1; s2 < 10; s2++) {
-      const t = s2 / 10, x = lerp(f.x, k.x, t), z = lerp(f.z, k.z, t), y = lerp(f.y, k.y, t);
-      if (groundOrWater(x, z) + 1 > y) { blocked = true; break; }
+  const fx = Math.sin(k.h), fz = Math.cos(k.h), rx = -fz, rz = fx;
+  // points along the clip the camera has to see
+  const path = [0, 0.25, 0.5, 0.75, 1].map(t => sampleAt(lerp(c.start, c.end, t), {}));
+  const clear = (cx, cy, cz) => {
+    for (const p of path) for (let s2 = 1; s2 < 20; s2++) {
+      const t = s2 / 20, x = lerp(cx, p.x, t), z = lerp(cz, p.z, t), y = lerp(cy, p.y, t);
+      if (groundOrWater(x, z) + 1.5 > y) return false;
     }
-    if (!blocked) break;
-    f.y += 6;
+    return true;
+  };
+  const gen = () => {
+    const sd = srand() < 0.5 ? -1 : 1, r = () => srand();
+    switch (c.mode) {
+      case 'side': return [sd * (70 + r() * 90), -20 + r() * 80, -5 + r() * 25, false];
+      case 'ahead': return [sd * (15 + r() * 45), 140 + r() * 140, r() * 25, false];
+      case 'below': return [sd * (5 + r() * 15), 30 + r() * 50, 0, true];
+      case 'high': return [sd * (80 + r() * 100), -30 + r() * 90, 25 + r() * 45, false];
+      case 'behind': return [sd * (5 + r() * 25), -(60 + r() * 60), 10 + r() * 20, false];
+      default: return [sd * (250 + r() * 200), r() * 150, 10 + r() * 50, false];
+    }
+  };
+  let best = null;
+  for (let tries = 0; tries < 40; tries++) {
+    const [lat, ahead, up, onGround] = gen();
+    const x = clamp(k.x + rx * lat + fx * ahead, W.X0 + 20, W.X1 - 20), z = clamp(k.z + rz * lat + fz * ahead, W.Z0 + 20, W.Z1 - 20);
+    const gy = groundOrWater(x, z);
+    const y = onGround ? gy + 1.5 : Math.max(gy + 3, k.y + up);
+    if (!clear(x, y, z)) continue;
+    const pitch = Math.abs(Math.atan2(y - k.y, Math.hypot(x - k.x, z - k.z)));
+    const score = pitch + srand() * 0.25;          // prefer a level view: more landscape and horizon
+    if (!best || score < best.score) best = { x, y, z, score };
+    if (best.score < 0.3) break;
+  }
+  const f = replay.fixed;
+  if (best) f.set(best.x, best.y, best.z);
+  else {
+    // nothing clear: rise above the moment
+    f.set(k.x - fx * 40 + rx * 30, 0, k.z - fz * 40 + rz * 30);
+    f.y = Math.max(groundOrWater(f.x, f.z) + 3, k.y + 20);
+    for (let it = 0; it < 30 && !clear(f.x, f.y, f.z); it++) f.y += 8;
   }
   replay.look = null; replay.snap = true;
-  replayLabel.innerHTML = `<b>▶ REPLAY</b> ${c.label} · ${MODE_NAMES[c.mode]}${c.speed < 1 ? ' · Zeitlupe' : ''}`;
+  replayLabel.innerHTML = `<b>▶ REPLAY</b> ${c.label} · ${MODE_NAMES[c.mode]}`;
   replayLabel.style.display = 'block';
   camState.init = false;
 }
@@ -924,15 +944,16 @@ function replayUpdate(dt) {
   // camera operator: fixed tripod, pans after the pilot with a little lag, zooms to keep him framed
   camera.position.copy(replay.fixed);
   if (shake > 0) { camera.position.x += sr(-1, 1) * shake * 0.3; camera.position.y += sr(-1, 1) * shake * 0.3; shake = Math.max(0, shake - dt * 1.5); }
-  _rl.set(a.x, a.y + 0.2, a.z);
+  // wide lens, pilot in the lower part of the frame so the landscape and the horizon show
+  const fov = MODE_FOV[c.mode] || 55;
+  const dist = camera.position.distanceTo(_rl.set(a.x, a.y, a.z));
+  const lift = c.mode === 'below' ? 0 : dist * Math.tan(fov * Math.PI / 360) * 0.38;
+  _rl.y += lift;
   if (!replay.look) replay.look = _rl.clone();
-  replay.look.lerp(_rl, 1 - Math.exp(-dt * c.speed * 18));
+  replay.look.lerp(_rl, 1 - Math.exp(-dt * c.speed * 14));
   camera.up.set(0, 1, 0);
   camera.lookAt(replay.look);
-  const dist = camera.position.distanceTo(_rl);
-  const frame = c.mode === 'below' ? 60 : c.mode === 'tele' ? 24 : 28;    // metres of scene across the view
-  const fov = clamp(2 * Math.atan(frame / 2 / dist) * 180 / Math.PI, 4, 75);
-  camera.fov = replay.snap ? fov : lerp(camera.fov, fov, 1 - Math.exp(-dt * 6)); replay.snap = false;
+  camera.fov = fov; replay.snap = false;
   camera.updateProjectionMatrix();
   camera.userData.sky.position.copy(camera.position);
   replay.blur = 0;
@@ -1006,6 +1027,6 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
-if (params.has('debug')) window.__game = { P, W, renderer, setQuality, get state() { return state; }, groundH, TX, TZ, falls, wires, traffic, SEA_Y, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
+if (params.has('debug')) window.__game = { P, W, renderer, setQuality, nextClip: () => { replay.i = (replay.i + 1) % replay.clips.length; beginClip(); for (let k = 0; k < 20; k++) replayUpdate(0.05); }, get clipCount() { return replay.clips.length; }, get state() { return state; }, groundH, TX, TZ, falls, wires, traffic, SEA_Y, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
 document.addEventListener('visibilitychange', () => { if (ac) document.hidden ? ac.suspend() : ac.resume(); });
 
