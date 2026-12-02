@@ -55,7 +55,7 @@ function plan(W) {
 
   // ---------- levels: smoothed terrain (without the ravine) along the line ----------
   const level = (P, win, it) => {
-    for (const p of P) p.y = W.h0(p.x, p.z);
+    for (const p of P) p.y = W.h00(p.x, p.z);   // roads cut through the canyon ridges
     for (let r = 0; r < it; r++) {
       const ys = P.map(p => p.y);
       for (let i = 0; i < P.length; i++) { let s = 0, n = 0; for (let k = -win; k <= win; k++) { const j = clamp(i + k, 0, P.length - 1); s += ys[j]; n++; } P[i].y = s / n; }
@@ -209,7 +209,9 @@ function build(W) {
       if (-depth < best) { best = -depth; mid = k; }
       // piers on the ravine walls, never above the creek
       const gy = W.groundH(p.x, p.z);
-      if ((k - br.a) % 5 === 2 && dr > 16 && p.y - gy > 4) {
+      const cn = W.cutNear ? W.cutNear(p.x, p.z) : null;
+      const drAll = Math.min(dr, cn ? cn.d : 1e9);
+      if ((k - br.a) % 5 === 2 && drAll > 16 && p.y - gy > 4) {
         const h = p.y - 1.6 - gy + 3;
         box(p.x, gy - 3 + h / 2, p.z, 1.4, h / 2, 3.2, rot);
         W.addBox(p.x, gy - 3 + h / 2, p.z, 1.6, h / 2, 3.4, rot, 'Brückenpfeiler');

@@ -48,7 +48,7 @@ function ribMaterial(map, cells) {
   return m;
 }
 
-export function createFlier(scene) {
+export function createFlier(scene, opts = {}) {
   const rig = new THREE.Group(), pivot = new THREE.Group(), model = new THREE.Group();
   rig.add(pivot); pivot.add(model); scene.add(rig);
   model.scale.setScalar(1.7);
@@ -112,6 +112,7 @@ export function createFlier(scene) {
   };
   const ARM_CELLS = 9, LEG_CELLS = 11;
   const wingMatA = ribMaterial(suitTex, ARM_CELLS), wingMatL = ribMaterial(suitTex, LEG_CELLS);
+  if (opts.tint) { for (const m of [suitMat, wingMatA, wingMatL]) m.color.set(opts.tint); accent.color.set(opts.accent || opts.tint); }
   const wingL = makeWing(ARM_CELLS * 3, 8, wingMatA), wingR = makeWing(ARM_CELLS * 3, 8, wingMatA), wingLeg = makeWing(LEG_CELLS * 3, 9, wingMatL);
   wingL.cells = wingR.cells = ARM_CELLS; wingLeg.cells = LEG_CELLS;
 

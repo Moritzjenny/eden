@@ -88,6 +88,11 @@
   #res .row { display: flex; justify-content: space-between; gap: 20px; line-height: 1.75; }
   #res .tot { border-top: 2px solid rgba(255,255,255,.4); margin-top: 6px; padding-top: 6px; font-size: 22px; }
   #endTitle { font-size: 40px; }
+  .modes { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
+  .modes .btn { font-size: 21px; padding: 13px 22px; min-width: 140px; }
+  .modes .btn small { display: block; font-size: 11px; font-weight: 700; opacity: .75; margin-top: 2px; }
+  .btn.race { background: #2f8bff; color: #fff; box-shadow: 0 6px 0 #1d5db8, 0 10px 20px rgba(0,0,0,.25); }
+  .btn.alt { background: #ff6a3a; color: #fff; box-shadow: 0 6px 0 #b8431e, 0 10px 20px rgba(0,0,0,.25); }
   .replayScreen { justify-content: flex-end; padding-bottom: calc(26px + var(--sab)); gap: 10px;
     background: linear-gradient(180deg, rgba(0,0,0,0) 35%, rgba(8,18,36,.78) 100%); }
   .replayScreen #res { font-size: 13.5px; line-height: 1.35; padding: 8px 14px; background: rgba(0,0,0,.3); }
@@ -125,9 +130,15 @@
     ↔️ links / rechts = Kurve<br>
     ⬇️ nach unten = hochziehen &nbsp;·&nbsp; ⬆️ nach oben = abtauchen<br>
     🔥 Tief fliegen = Proximity-Punkte, länger tief = höherer Multiplikator (bis x5)<br>🌉 Durch die Schlucht unter den Brücken durch, unter dem Kran &amp; den Leitungen durch, knapp an Masten, Häusern &amp; Autos vorbei = Bonus<br>
+    ⭕ Parcours: leuchtende Ringe der Reihe nach durchfliegen – Mitte = Bonus, Serie = Multiplikator<br>
+    🏁 Rennen: Rot, Blau &amp; Grün springen mit dir – wer zuerst durch den Zielring fliegt, gewinnt<br>
     🪂 Am Ende: Flare &amp; Schirm auf den Fussballplatz in der Stadt – oder flach und langsam auf Wiese/Strasse aufsetzen = Bauchlandung!
   </div>
-  <button class="btn" id="go">Springen!</button>
+  <div class="modes">
+    <button class="btn" id="go">Freeflight<small>Frei fliegen, Proximity &amp; Bonus</small></button>
+    <button class="btn alt" id="goRings">Parcours<small>Ringe durchfliegen</small></button>
+    <button class="btn race" id="goRace">Rennen<small>Gegen 3 Bots ins Ziel</small></button>
+  </div>
   <div class="t" style="font-size:11px;opacity:.6">Version __VERSION__</div>
   <div class="t" id="best" style="font-size:14px;opacity:.9"></div>
 </div>
@@ -141,7 +152,7 @@
 <div id="end" class="screen hidden replayScreen">
   <h1 class="t" id="endTitle">GELANDET!</h1>
   <div id="res" class="t"></div>
-  <button class="btn" id="again">Nochmal</button>
+  <div class="modes"><button class="btn" id="again">Nochmal</button><button class="btn ghost" id="toMenu">Menü</button></div>
 </div>
 
 <script type="module" src="main.js"></script>

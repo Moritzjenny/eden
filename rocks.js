@@ -143,7 +143,7 @@ export function buildRocks(W) {
   // chock stone wedged between the walls, about half way down
   const chock = (cut, t) => {
     const { s, ax, az } = canyonFrame(cut, t);
-    const rim = W.h0(s.x, s.z), y = s.f + (rim - s.f) * 0.42;
+    const rim = W.h0(s.x, s.z), y = Math.min(s.f + Math.max(22, (rim - s.f) * 0.45), rim - 3);
     let hw = 4; while (hw < s.rw && W.groundH(s.x + ax * hw, s.z + az * hw) < y + 2) hw += 1.5;   // wall to wall at that height
     const rot = Math.atan2(-az, ax);
     put('block2', s.x, y, s.z, hw * 2 + 5, 11, 12, rot, 0.15);

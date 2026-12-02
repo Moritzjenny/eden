@@ -45,6 +45,7 @@ export function buildWorld({ scene, renderer, sunDir }) {
     return lerp(PROF[i0], PROF[i0 + 1], i - i0);
   };
   W.lineH = lineH;
+  W.trajY = trajY;
   const coastZ = x => COAST_Z + 45 * Math.sin(x / 310 + 0.6) + 25 * Math.sin(x / 120);
   const SHELF_END = lineH(COAST_Z);
   const SEA_Y = SHELF_END - 135;
@@ -77,13 +78,14 @@ export function buildWorld({ scene, renderer, sunDir }) {
   const bandOffset = (x, z) => {
     let o = 0;
     const dx = Math.abs(x - meander(z));
-    const span = 1 - smooth(300, 380, dx);
+    // left of the line the bands run far out; on the right they stop at the ravine so the Riss keeps falling evenly
+    const span = x < meander(z) ? 1 - smooth(300, 380, dx) : 1 - smooth(95, 150, dx);
     if (span <= 0) return 0;
     for (const b of BANDS) { const bz = bandZ(b, x); if (z > bz - 8 && z < bz + 340) o -= b.drop * span * (smooth(bz - 5, bz + 5, z) - smooth(bz + 5, bz + 330, z)); }
     return o;
   };
   W.BANDS = BANDS; W.bandZ = bandZ;
-  function baseHeight(x, z) {
+  function baseHeight0(x, z) {
     const m = meander(z), dx = x - m;
     const calm = smooth(25, 180, Math.hypot(x, z));
     const shelf = smooth(ZS - 120, ZS + 60, z);
@@ -139,8 +141,8 @@ export function buildWorld({ scene, renderer, sunDir }) {
   // ---------- more canyons and an abyss: branching routes down the mountain ----------
   // ctrl points: [dx from the line (or 'J' to join the main ravine), z]
   const CUT_DEFS = [
-    { name: 'Riss', ctrl: [[430, 300], [380, 430], [300, 570], [215, 710], [125, 850], ['J', 975]], depth: [32, 135, 120], rw: [30, 46], fw: [6, 9] },
-    { name: 'Linker Canyon', ctrl: [[-150, 95], [-250, 215], [-390, 350], [-470, 510], [-440, 680], [-370, 840], [-300, 1000], [-200, 1150], [-80, 1255], ['J', 1330]], depth: [18, 85, 70], rw: [34, 58], fw: [7, 11] },
+    { name: 'Riss', ctrl: [[10, 215], [70, 330], [170, 460], [235, 600], [215, 740], [135, 865], ['J', 975]], depth: [14, 135, 120], rw: [30, 46], fw: [6, 9], ridge: 90 },
+    { name: 'Linker Canyon', ctrl: [[-150, 95], [-250, 215], [-390, 350], [-470, 510], [-440, 680], [-370, 840], [-300, 1000], [-200, 1150], [-80, 1255], ['J', 1330]], depth: [18, 85, 70], rw: [34, 58], fw: [7, 11], ridge: 55 },
     { name: 'Seitenschlucht', ctrl: [[530, 1170], [390, 1265], [230, 1355], ['J', 1440]], depth: [14, 55, 60], rw: [24, 40], fw: [5, 8] },
     { name: 'Untere Schlucht', ctrl: [[-540, 1440], [-390, 1525], [-210, 1615], ['J', 1700]], depth: [12, 50, 55], rw: [24, 40], fw: [5, 8] },
   ];
@@ -152,26 +154,61 @@ export function buildWorld({ scene, renderer, sunDir }) {
     const curve = new THREE.CatmullRomCurve3(ctrl, false, 'centripetal');
     const n = Math.ceil(curve.getLength() / 4);
     const pts = curve.getSpacedPoints(n);
-    const S = [];
-    let prevF = Infinity;
+    const S = [], ds = curve.getLength() / n;
+    let prevF = Infinity, budget = Infinity;
     for (let i = 0; i <= n; i++) {
       const t = i / n, p = pts[i];
       const dep = t < 0.45 ? lerp(def.depth[0], def.depth[1], smooth(0, 0.45, t)) : lerp(def.depth[1], def.depth[2], smooth(0.45, 1, t));
-      let f = baseHeight(p.x, p.z) - dep;
+      let f = baseHeight0(p.x, p.z) - dep;
       const joins = def.ctrl[def.ctrl.length - 1][0] === 'J';
       if (joins) f = lerp(f, ravFloorAt(p.z) - 1, smooth(0.72, 1, t));
       // rock ledges in the floor (dry falls)
       const SH = 9, q = f / SH, stepped = (Math.floor(q) + smooth(0.7, 1, q - Math.floor(q))) * SH;
       f = lerp(f, stepped, 0.55);
-      f = Math.min(f, prevF); prevF = f;
+      // the floor must fall at least as steeply as the wingsuit glides (1:2.4), or a pilot down there runs into it
+      budget = Math.min(budget === Infinity ? f : budget - ds * 0.47, f + 6);
+      f = Math.min(f, prevF, budget); prevF = f;
       const nv = fbm(t * 9 + def.rw[0], 2.3) * 0.5 + 0.5;
       S.push({ x: p.x, z: p.z, f, rw: lerp(def.rw[0], def.rw[1], nv) * smooth(-0.15, 0.12, t) + 8, fw: lerp(def.fw[0], def.fw[1], nv), n: t * 11 + CUTS.length * 3.1, cut: CUTS.length });
     }
-    const cut = { name: def.name, S };
+    // end exactly on the floor of the ravine it joins: never below a line that still falls at the glide angle to it
+    if (def.ctrl[def.ctrl.length - 1][0] === 'J') {
+      const last = S[S.length - 1], fEnd = ravFloorAt(last.z) - 1;
+      for (let i = 0; i < S.length; i++) S[i].f = Math.max(S[i].f, fEnd + (S.length - 1 - i) * ds * 0.47);
+    }
+    const cut = { name: def.name, S, ds };
     CUTS.push(cut);
     S.forEach((s, i) => { s.i = i; const k = Math.floor(s.x / CH) + ',' + Math.floor(s.z / CH); if (!cutHash.has(k)) cutHash.set(k, []); cutHash.get(k).push(s); });
   }
   W.CUTS = CUTS;
+  // rock ridges the deep canyons cut through: the walls grow upwards instead of the floor going down,
+  // so the canyon floor can keep falling at the glide angle and still be an abyss
+  const RIDGE = new Float32Array((NX + 1) * (NZ + 1));
+  CUTS.forEach((cut, ci) => {
+    const amp0 = CUT_DEFS[ci].ridge || 0;
+    if (!amp0) return;
+    const S = cut.S;
+    for (let i = 0; i < S.length; i += 2) {
+      const s = S[i], t = i / (S.length - 1);
+      const amp = amp0 * smooth(0.14, 0.32, t) * (1 - smooth(0.74, 0.93, t));
+      if (amp <= 0) continue;
+      const Rr = s.rw + 130;
+      const ix0 = clamp(Math.floor((s.x - Rr - X0) / CS), 0, NX), ix1 = clamp(Math.ceil((s.x + Rr - X0) / CS), 0, NX);
+      const iz0 = clamp(Math.floor((s.z - Rr - Z0) / CS), 0, NZ), iz1 = clamp(Math.ceil((s.z + Rr - Z0) / CS), 0, NZ);
+      for (let iz = iz0; iz <= iz1; iz++) for (let ix = ix0; ix <= ix1; ix++) {
+        const d = Math.hypot(X0 + ix * CS - s.x, Z0 + iz * CS - s.z);
+        if (d > Rr) continue;
+        const v = amp * (1 - smooth(s.rw * 0.75, Rr, d));
+        const k = iz * (NX + 1) + ix;
+        if (v > RIDGE[k]) RIDGE[k] = v;
+      }
+    }
+  });
+  const baseHeight = (x, z) => {
+    const ix = clamp(Math.round((x - X0) / CS), 0, NX), iz = clamp(Math.round((z - Z0) / CS), 0, NZ);
+    const r = RIDGE[iz * (NX + 1) + ix];
+    return baseHeight0(x, z) + (r > 0 ? r * (0.78 + 0.35 * ridged(x * 0.012, z * 0.012, 3)) : 0);
+  };
   // nearest canyon centre sample (or null)
   function cutNear(x, z) {
     const cx = Math.floor(x / CH), cz = Math.floor(z / CH);
@@ -202,11 +239,13 @@ export function buildWorld({ scene, renderer, sunDir }) {
   }
 
   // ---------- heightfield ----------
-  const HF0 = new Float32Array((NX + 1) * (NZ + 1));   // without ravine (road levels)
+  const HF0 = new Float32Array((NX + 1) * (NZ + 1));   // without ravine and canyons
+  const HF00 = new Float32Array((NX + 1) * (NZ + 1));  // also without the ridges (road levels)
   const HF = new Float32Array((NX + 1) * (NZ + 1));
   for (let iz = 0; iz <= NZ; iz++) for (let ix = 0; ix <= NX; ix++) {
     const x = X0 + ix * CS, z = Z0 + iz * CS, k = iz * (NX + 1) + ix;
     const bh = baseHeight(x, z);
+    HF00[k] = coast(x, z, baseHeight0(x, z));
     HF0[k] = coast(x, z, bh); HF[k] = coast(x, z, canyonCut(x, z, ravineCut(x, z, bh)));
   }
   const sampler = A => (x, z) => {
@@ -217,6 +256,7 @@ export function buildWorld({ scene, renderer, sunDir }) {
   };
   W.HF = HF; W.HF0 = HF0;
   W.h0 = sampler(HF0);
+  W.h00 = sampler(HF00);
   W.groundH = sampler(HF);
   W.hAt = (ix, iz) => HF[clamp(iz, 0, NZ) * (NX + 1) + clamp(ix, 0, NX)];
   W.cutDepth = (x, z) => W.h0(x, z) - W.groundH(x, z);

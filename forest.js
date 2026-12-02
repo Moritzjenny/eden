@@ -90,6 +90,7 @@ export function buildForest(W) {
     if (W.roadDist(px, pz) < 9.5) continue;
     const rd = W.ravDist(px, pz);
     if (pz > W.RZ0 && rd < 13) continue;
+    { const cn = W.cutNear(px, pz); if (cn && cn.d < cn.s.fw + 7) continue; }
     if (Math.abs(px - W.TX) < 64 && Math.abs(pz - W.TZ) < 48) continue;
     const sl = W.slopeAt(px, pz);
     const deep = W.cutDepth(px, pz);
@@ -167,6 +168,7 @@ export function buildForest(W) {
       const x = R.range(W.X0 + 30, W.X1 - 30), z = R.range(W.Z0 + 60, W.ZS);
       if (W.roadDist(x, z) < 10 || Math.hypot(x, z) < 50) continue;
       const rd = W.ravDist(x, z);
+      { const cn = W.cutNear(x, z); if (cn && cn.d < cn.s.fw + 5) continue; }
       const inCreek = z > W.RZ0 + 40 && rd < 13;
       const onOut = W.OUT.some(o => Math.hypot(x - o.x, z - o.z) < o.r * 1.2);
       const scree = W.slopeAt(x, z) > 0.55 || z < 350 || onOut;
