@@ -109,7 +109,7 @@ export function buildBuildings(W) {
     const rot = Math.atan2(-tz * sd, tx * sd);
     return { x, z, rot };
   };
-  const okSite = (x, z, r, minRoad = 9) => x > W.X0 + 30 && x < W.X1 - 30 && W.roadDist(x, z) > minRoad && W.ravDist(x, z) > 30 && W.slopeAt(x, z) < 0.75 && freeSpot(x, z, r) && !W.isWater(x, z) && z < W.coastZ(x) - 30;
+  const okSite = (x, z, r, minRoad = 9) => !W.inCanyon(x, z, r + 10) && x > W.X0 + 30 && x < W.X1 - 30 && W.roadDist(x, z) > minRoad && W.ravDist(x, z) > 30 && W.slopeAt(x, z) < 0.75 && freeSpot(x, z, r) && !W.isWater(x, z) && z < W.coastZ(x) - 30;
   const pitchClear = (x, z, r) => !(Math.abs(x - W.TX) < 62 + r && Math.abs(z - W.TZ) < 45 + r);
 
   // ---------------- the hamlet along the pass road + building site with crane ----------------

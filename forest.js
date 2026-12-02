@@ -92,7 +92,9 @@ export function buildForest(W) {
     if (pz > W.RZ0 && rd < 13) continue;
     if (Math.abs(px - W.TX) < 64 && Math.abs(pz - W.TZ) < 48) continue;
     const sl = W.slopeAt(px, pz);
-    if (sl > (pz > W.RZ0 && rd < 90 ? 1.7 : 1.05) || W.isWater(px, pz)) continue;
+    const deep = W.cutDepth(px, pz);
+    if (deep > 6 && R() < 0.55) continue;
+    if (sl > (deep > 3 || (pz > W.RZ0 && rd < 90) ? 1.7 : 1.05) || W.isWater(px, pz)) continue;
     if (nearBuilding(px, pz)) continue;
     const y = W.groundH(px, pz);
     const low = pz > W.ZS - 200;

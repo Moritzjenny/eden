@@ -6,6 +6,7 @@ import { buildRoads } from './roads.js';
 import { buildBuildings } from './buildings.js';
 import { buildForest } from './forest.js';
 import { buildLines } from './lines.js';
+import { buildRocks } from './rocks.js';
 
 // ============================================================
 //  The world: a mountainside dropping to the sea.
@@ -52,7 +53,8 @@ export function buildWorld({ scene, renderer, sunDir }) {
   // ---------- the creek ravine ----------
   const RZ0 = 240, RZ1 = ZS - 20;
   const ravineX = z => meander(z) + 22 * Math.sin(z / 140 + 0.4) * smooth(RZ0, RZ0 + 200, z);
-  const ravineDepth = z => 40 * smooth(RZ0, RZ0 + 160, z) * (1 - smooth(RZ1 - 120, RZ1, z)) + 5 * smooth(RZ1 - 200, RZ1, z);
+  const ravineDepth = z => 62 * smooth(RZ0, RZ0 + 160, z) * (1 - smooth(RZ1 - 120, RZ1, z)) + 5 * smooth(RZ1 - 200, RZ1, z);
+  const slotMask = z => smooth(500, 560, z) * (1 - smooth(700, 760, z));   // narrow slot section
   W.ravineX = ravineX; W.RZ0 = RZ0; W.RZ1 = RZ1;
   const ravDist = (x, z) => (z > RZ0 - 40 && z < COAST_Z + 40) ? Math.abs(x - ravineX(Math.min(z, RZ1 + 300))) : 1e9;
   W.ravDist = ravDist;
@@ -70,6 +72,17 @@ export function buildWorld({ scene, renderer, sunDir }) {
   }
   W.OUT = OUT;
 
+  const BANDS = [{ Z: 665, drop: 42 }, { Z: 1095, drop: 52 }, { Z: 1300, drop: 34 }];
+  const bandZ = (b, x) => b.Z + 26 * Math.sin(x / 150 + b.Z) + 10 * Math.sin(x / 53);
+  const bandOffset = (x, z) => {
+    let o = 0;
+    const dx = Math.abs(x - meander(z));
+    const span = 1 - smooth(300, 380, dx);
+    if (span <= 0) return 0;
+    for (const b of BANDS) { const bz = bandZ(b, x); if (z > bz - 8 && z < bz + 340) o -= b.drop * span * (smooth(bz - 5, bz + 5, z) - smooth(bz + 5, bz + 330, z)); }
+    return o;
+  };
+  W.BANDS = BANDS; W.bandZ = bandZ;
   function baseHeight(x, z) {
     const m = meander(z), dx = x - m;
     const calm = smooth(25, 180, Math.hypot(x, z));
@@ -81,6 +94,7 @@ export function buildWorld({ scene, renderer, sunDir }) {
     h += ((ridged(x * 0.0042, z * 0.0013) - 0.55) * 46 + fbm(x * 0.003, z * 0.003) * 26) * calm * (1 - 0.8 * shelf);
     h += Math.sin(z / 170 + fbm(x * 0.003, z * 0.003) * 3) * 5 * calm * (1 - shelf);
     h += fbm(x * 0.025 + 31, z * 0.025 - 7, 2) * 2.5 * calm;
+    h += bandOffset(x, z);
     // summit: rocky dome behind and beside the exit
     if (z < 120) h += Math.max(0, 1 - Math.hypot(x / 260, (z + 60) / 200)) * 55 * smooth(-10, 30, Math.abs(x) - 15);
     // outcrops: steep sides, rounded tops
@@ -101,18 +115,84 @@ export function buildWorld({ scene, renderer, sunDir }) {
     const zc = Math.min(z, RZ1 + 300);
     const D = ravineDepth(zc);
     if (D <= 0.1) return h;
-    const terr = smooth(RZ1 - 120, RZ1, z);
-    const rw = lerp(58 + 14 * fbm(z * 0.01, 3.3), 16, terr), fw = lerp(11, 3.5, terr);
-    const floorBase = lineH(zc) - D;
+    const terr = smooth(RZ1 - 120, RZ1, z), slot = slotMask(z);
+    const rw = lerp(lerp(58 + 14 * fbm(z * 0.01, 3.3), 27, slot), 16, terr), fw = lerp(lerp(11, 6, slot), 3.5, terr);
+    const floorBase = lineH(zc) - D + bandOffset(ravineX(zc), zc);
     // irregular steps (6..11 m): the creek falls over rock ledges
     const SH = 8.5, ofs = fbm(Math.floor(floorBase / SH) * 0.37, 2.2) * 0.35;
     const q = floorBase / SH + ofs, stepped = (Math.floor(q) + smooth(0.72, 1, q - Math.floor(q)) - ofs) * SH;
     const floorY = lerp(floorBase, stepped, 0.6 * smooth(14, 26, D));
     const t = clamp((d - fw) / (rw - fw), 0, 1);
-    const wall = floorY + (h - floorY) * Math.pow(t, 1.6);
+    const wall = floorY + (h - floorY) * benchProfile(t, z * 0.013 + 4.1);
     const y = d < fw ? floorY + (d / fw) ** 2 * 1.5 : wall;
     return Math.min(h, y);
   }
+  // wall shape across a canyon (t: 0 = foot, 1 = rim): two steep rock steps with a ledge between,
+  // varying along the canyon; sometimes one straight wall
+  function benchProfile(t, n) {
+    const v = fbm(n, 7.7);
+    const ledgeH = 0.38 + 0.25 * v, ledgeW = 0.12 + 0.18 * smooth(-0.2, 0.3, v);
+    const a = 0.32 - ledgeW / 2, b = a + ledgeW;
+    return ledgeH * smooth(0, a, t) + (1 - ledgeH) * smooth(b, Math.min(0.97, b + 0.32), t);
+  }
+
+  // ---------- more canyons and an abyss: branching routes down the mountain ----------
+  // ctrl points: [dx from the line (or 'J' to join the main ravine), z]
+  const CUT_DEFS = [
+    { name: 'Riss', ctrl: [[430, 300], [380, 430], [300, 570], [215, 710], [125, 850], ['J', 975]], depth: [32, 135, 120], rw: [30, 46], fw: [6, 9] },
+    { name: 'Linker Canyon', ctrl: [[-150, 95], [-250, 215], [-390, 350], [-470, 510], [-440, 680], [-370, 840], [-300, 1000], [-200, 1150], [-80, 1255], ['J', 1330]], depth: [18, 85, 70], rw: [34, 58], fw: [7, 11] },
+    { name: 'Seitenschlucht', ctrl: [[530, 1170], [390, 1265], [230, 1355], ['J', 1440]], depth: [14, 55, 60], rw: [24, 40], fw: [5, 8] },
+    { name: 'Untere Schlucht', ctrl: [[-540, 1440], [-390, 1525], [-210, 1615], ['J', 1700]], depth: [12, 50, 55], rw: [24, 40], fw: [5, 8] },
+  ];
+  const CUTS = [];
+  const CH = 30, cutHash = new Map();
+  const ravFloorAt = z => { const zc = Math.min(z, RZ1 + 300); return lineH(zc) - ravineDepth(zc) + bandOffset(ravineX(zc), zc); };
+  for (const def of CUT_DEFS) {
+    const ctrl = def.ctrl.map(([dx, z]) => new THREE.Vector3(dx === 'J' ? ravineX(z) : meander(z) + dx, 0, z));
+    const curve = new THREE.CatmullRomCurve3(ctrl, false, 'centripetal');
+    const n = Math.ceil(curve.getLength() / 4);
+    const pts = curve.getSpacedPoints(n);
+    const S = [];
+    let prevF = Infinity;
+    for (let i = 0; i <= n; i++) {
+      const t = i / n, p = pts[i];
+      const dep = t < 0.45 ? lerp(def.depth[0], def.depth[1], smooth(0, 0.45, t)) : lerp(def.depth[1], def.depth[2], smooth(0.45, 1, t));
+      let f = baseHeight(p.x, p.z) - dep;
+      const joins = def.ctrl[def.ctrl.length - 1][0] === 'J';
+      if (joins) f = lerp(f, ravFloorAt(p.z) - 1, smooth(0.72, 1, t));
+      // rock ledges in the floor (dry falls)
+      const SH = 9, q = f / SH, stepped = (Math.floor(q) + smooth(0.7, 1, q - Math.floor(q))) * SH;
+      f = lerp(f, stepped, 0.55);
+      f = Math.min(f, prevF); prevF = f;
+      const nv = fbm(t * 9 + def.rw[0], 2.3) * 0.5 + 0.5;
+      S.push({ x: p.x, z: p.z, f, rw: lerp(def.rw[0], def.rw[1], nv) * smooth(-0.15, 0.12, t) + 8, fw: lerp(def.fw[0], def.fw[1], nv), n: t * 11 + CUTS.length * 3.1, cut: CUTS.length });
+    }
+    const cut = { name: def.name, S };
+    CUTS.push(cut);
+    S.forEach((s, i) => { s.i = i; const k = Math.floor(s.x / CH) + ',' + Math.floor(s.z / CH); if (!cutHash.has(k)) cutHash.set(k, []); cutHash.get(k).push(s); });
+  }
+  W.CUTS = CUTS;
+  // nearest canyon centre sample (or null)
+  function cutNear(x, z) {
+    const cx = Math.floor(x / CH), cz = Math.floor(z / CH);
+    let best = null, bd = 1e9;
+    for (let a = -3; a <= 3; a++) for (let b = -3; b <= 3; b++) {
+      const l = cutHash.get((cx + a) + ',' + (cz + b)); if (!l) continue;
+      for (const s of l) { const d = (s.x - x) ** 2 + (s.z - z) ** 2; if (d < bd) { bd = d; best = s; } }
+    }
+    return best ? { s: best, d: Math.sqrt(bd) } : null;
+  }
+  W.cutNear = cutNear;
+  function canyonCut(x, z, h) {
+    const c = cutNear(x, z);
+    if (!c || c.d > c.s.rw) return h;
+    const { s, d } = c;
+    if (h <= s.f) return h;
+    const t = clamp((d - s.fw) / (s.rw - s.fw), 0, 1);
+    const y = d < s.fw ? s.f + (d / s.fw) ** 2 * 1.2 : s.f + (h - s.f) * benchProfile(t, s.n);
+    return Math.min(h, y);
+  }
+
   // the coast: terrace edge falls as a cliff into the sea
   function coast(x, z, h) {
     const cz = coastZ(x);
@@ -127,7 +207,7 @@ export function buildWorld({ scene, renderer, sunDir }) {
   for (let iz = 0; iz <= NZ; iz++) for (let ix = 0; ix <= NX; ix++) {
     const x = X0 + ix * CS, z = Z0 + iz * CS, k = iz * (NX + 1) + ix;
     const bh = baseHeight(x, z);
-    HF0[k] = coast(x, z, bh); HF[k] = coast(x, z, ravineCut(x, z, bh));
+    HF0[k] = coast(x, z, bh); HF[k] = coast(x, z, canyonCut(x, z, ravineCut(x, z, bh)));
   }
   const sampler = A => (x, z) => {
     const gx = clamp((x - X0) / CS, 0, NX - 1e-4), gz = clamp((z - Z0) / CS, 0, NZ - 1e-4);
@@ -139,6 +219,9 @@ export function buildWorld({ scene, renderer, sunDir }) {
   W.h0 = sampler(HF0);
   W.groundH = sampler(HF);
   W.hAt = (ix, iz) => HF[clamp(iz, 0, NZ) * (NX + 1) + clamp(ix, 0, NX)];
+  W.cutDepth = (x, z) => W.h0(x, z) - W.groundH(x, z);
+  // is this spot inside or close to any canyon, abyss or the ravine?
+  W.inCanyon = (x, z, pad = 0) => { const c = cutNear(x, z); return (c && c.d < c.s.rw + pad) || ravDist(x, z) < (z < RZ1 ? 60 : 10) + pad; };
 
   // ---------- roads: path, levels, carve into the heightfield ----------
   buildRoads.plan(W);     // centrelines + levels, carves road beds and bridges into HF
@@ -181,7 +264,7 @@ export function buildWorld({ scene, renderer, sunDir }) {
     for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const l = obstacles.get((cx + a) + ',' + (cz + b)); if (l) for (const o of l) fn(o); }
   };
   W.boxes = []; W.gates = []; W.wires = []; W.fences = []; W.flags = []; W.rotors = [];
-  W.addBox = (x, y, z, hx, hy, hz, rot, kind) => W.boxes.push({ x, y, z, hx, hy, hz, c: Math.cos(rot), s: Math.sin(rot), kind });
+  W.addBox = (x, y, z, hx, hy, hz, rot, kind) => W.boxes.push({ x, y, z, hx, hy, hz, c: Math.cos(rot), s: Math.sin(rot), kind, id: 'b' + W.boxes.length });
   W.addGate = (x, z, rot, hw, y0, y1, label, bonus) => W.gates.push({ x, z, c: Math.cos(rot), s: Math.sin(rot), hw, y0, y1, label, bonus, done: false });
 
   // ---------- land use (used by terrain colouring, trees, grass) ----------
@@ -189,6 +272,8 @@ export function buildWorld({ scene, renderer, sunDir }) {
     let f = fbm(x * 0.0048 + 300, z * 0.0048) * 0.9 + 0.4;
     const d = ravDist(x, z);
     f += 0.5 * (1 - smooth(70, 160, d)) * smooth(10, 22, d) * smooth(RZ0, RZ0 + 150, z);
+    const c = cutNear(x, z);
+    if (c) f += 0.45 * (1 - smooth(c.s.rw, c.s.rw + 90, c.d));
     f -= 0.7 * (1 - smooth(140, 380, z));                 // alpine: open ground near the top
     f -= 0.6 * smooth(ZS - 60, ZS + 60, z);               // terrace: gardens, not forest
     return f;
@@ -207,6 +292,7 @@ export function buildWorld({ scene, renderer, sunDir }) {
   buildRoads.build(W);
   buildLines(W);
   buildBuildings(W);
+  buildRocks(W);
   buildForest(W);
   buildStartAndTarget(W);
   buildIslands(W);
@@ -303,7 +389,7 @@ function makeMaterials(W) {
       .replace('#include <color_fragment>', `#include <color_fragment>
       vec3 an = abs(vWN2); an /= (an.x + an.y + an.z);
       vec3 r = texture2D(tRock, vWPos.zy * 0.12).rgb * an.x + texture2D(tRock, vWPos.xz * 0.12).rgb * an.y + texture2D(tRock, vWPos.xy * 0.12).rgb * an.z;
-      diffuseColor.rgb *= r * 1.5;`);
+      diffuseColor.rgb *= r * 1.5 * vec3(0.9, 0.92, 0.96);`);
   };
   rockMat.customProgramCacheKey = () => 'rockTri';
   return { terrain, asphalt, concrete, facade, roof, flat, metal, rock: rockMat };
@@ -327,6 +413,8 @@ function buildTerrain(W) {
     dirt = Math.max(dirt, (1 - smooth(8, 15, rd)) * smooth(5, 7, rd));        // shoulders
     const d = W.ravDist(x, z);
     if (z > W.RZ0) { rock = Math.max(rock, (1 - smooth(8, 16, d)) * 0.8); dirt = Math.max(dirt, (1 - smooth(12, 24, d)) * 0.5); }
+    const cd = W.h0(x, z) - h;
+    if (cd > 3) { dirt = Math.max(dirt, smooth(3, 12, cd) * 0.75); rock = Math.max(rock, smooth(15, 60, cd) * 0.45); }
     rock = Math.max(rock, (1 - smooth(60, 300, z)) * smooth(0.1, 0.5, fbm(x * 0.01, z * 0.01) + 0.2));   // summit
     for (const o of W.OUT) { const d = Math.hypot(x - o.x, z - o.z); if (d < o.r * o.el) rock = Math.max(rock, 0.95 * (1 - smooth(o.r * 0.7, o.r * o.el, d))); }
     dirt = Math.max(dirt, smooth(0.25, 0.5, fbm(x * 0.007 + 40, z * 0.007)) * 0.6 * (1 - smooth(ZSi(W) - 50, ZSi(W) + 50, z)));
@@ -487,7 +575,7 @@ function buildIslands(W) {
     g.computeVertexNormals();
     for (let k = 0; k < p.count; k += 3) {
       const yc = (p.getY(k) + p.getY(k + 1) + p.getY(k + 2)) / 3 - W.SEA_Y;
-      const c = new THREE.Color(yc < 10 ? '#cfc2a0' : yc < h * 0.75 ? '#5e7e3c' : '#8f8a7e').lerp(FOG, 0.35);
+      const c = new THREE.Color(yc < 8 ? '#cfc2a0' : yc < h * 0.8 ? '#4f6e34' : '#7d7a72').lerp(FOG, 0.18);
       for (let q = 0; q < 3; q++) { P.push(p.getX(k + q), p.getY(k + q), p.getZ(k + q)); C.push(c.r, c.g, c.b); }
     }
   };

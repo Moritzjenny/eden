@@ -205,7 +205,8 @@ function build(W) {
         W.addBox(cx, cy - 0.3, cz, HW + 1, 1.5, len / 2 + 0.3, rot, 'Brücke');
       }
       const dr = Math.abs(p.x - W.ravineX(Math.min(p.z, W.RZ1 + 300)));
-      if (dr < best) { best = dr; mid = k; }
+      const depth = p.y - W.groundH(p.x, p.z);
+      if (-depth < best) { best = -depth; mid = k; }
       // piers on the ravine walls, never above the creek
       const gy = W.groundH(p.x, p.z);
       if ((k - br.a) % 5 === 2 && dr > 16 && p.y - gy > 4) {
@@ -214,10 +215,11 @@ function build(W) {
         W.addBox(p.x, gy - 3 + h / 2, p.z, 1.6, h / 2, 3.4, rot, 'Brückenpfeiler');
       }
     }
-    const p = P[mid], z = p.z, rz = Math.min(z, W.RZ1 + 300);
-    const rot = Math.atan2(W.ravineX(Math.min(rz + 5, W.RZ1 + 300)) - W.ravineX(Math.max(rz - 5, 0)), 10);
-    const floor = W.groundH(W.ravineX(rz), z);
-    if (p.y - floor > 8) W.addGate(p.x, z, rot, 15, floor - 5, p.y - 2.2, 'UNTER DER BRÜCKE!', 300);
+    // gate in the plane of the deck, over the deepest point of the crossing
+    const p = P[mid], f = frame(P, mid), rot = Math.atan2(-f.tz, f.tx);
+    const floor = W.groundH(p.x, p.z);
+    let span = 0; for (let k = br.a; k <= br.b; k++) if (P[k].y - W.groundH(P[k].x, P[k].z) > 8) span += Math.hypot(P[k + 1 > br.b ? k : k + 1].x - P[k].x, P[k + 1 > br.b ? k : k + 1].z - P[k].z);
+    if (p.y - floor > 8) W.addGate(p.x, p.z, rot, Math.max(10, span / 2), floor - 5, p.y - 2.2, 'UNTER DER BRÜCKE!', 300);
     br.mid = mid;
   }
   if (!SB.empty) { const m = new THREE.Mesh(SB.geometry(), mats.concrete); m.castShadow = true; m.receiveShadow = true; scene.add(m); }

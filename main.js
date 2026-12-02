@@ -405,7 +405,8 @@ function showEnd(landed) {
   showBest();
 }
 
-const KNAPP_BONUS = { Kran: 300, Kranausleger: 300, Rohbau: 150, Garage: 80, Brückenpfeiler: 150, Brücke: 150, Auto: 120, Laterne: 60, Felsblock: 100, Felsturm: 150, Kirchturm: 250, Burgturm: 200, Strommast: 150, Windrad: 150, Mast: 70, Kirche: 120, Haus: 90, Scheune: 90, Heustadel: 80, Hütte: 80, Silo: 90, Burg: 120, Baum: 25, Felsen: 30 };
+const BOX_BONUS = new Set(['Felsvorsprung', 'Felsbogen', 'Felsdach', 'Klemmblock', 'Kranausleger']);
+const KNAPP_BONUS = { Felsvorsprung: 150, Felsbogen: 200, Felsdach: 200, Klemmblock: 200, Felswand: 12, Kran: 300, Kranausleger: 300, Rohbau: 150, Garage: 80, Brückenpfeiler: 150, Brücke: 150, Auto: 120, Laterne: 60, Felsblock: 100, Felsturm: 150, Kirchturm: 250, Burgturm: 200, Strommast: 150, Windrad: 150, Mast: 70, Kirche: 120, Haus: 90, Scheune: 90, Heustadel: 80, Hütte: 80, Silo: 90, Burg: 120, Baum: 25, Felsen: 30 };
 let toastCool = 0;
 function bonus(points, label, big = true) {
   if (big) EVENTS.push({ t: P.flightT, label, pts: points });
@@ -438,6 +439,12 @@ function autopilot() {
         const gx = P.pos.x + Math.sin(hh) * d, gz = P.pos.z + Math.cos(hh) * d;
         const allowed = P.pos.y - d * 0.33 + 25;
         blocked = Math.max(blocked, groundH(gx, gz) - allowed);
+        const py = P.pos.y - d * 0.4;
+        for (const b of boxes) {
+          if (Math.abs(gx - b.x) > b.hx + b.hz + 8 || Math.abs(gz - b.z) > b.hx + b.hz + 8) continue;
+          const [lx, lz] = toLocal(b, gx, gz);
+          if (Math.abs(lx) < b.hx + 4 && Math.abs(lz) < b.hz + 4 && Math.abs(py - b.y) < b.hy + 6) blocked = Math.max(blocked, 30);
+        }
       }
       const cost = (blocked > 0 ? 1000 + blocked * 10 : 0) + Math.abs(k);
       if (cost < bestCost) { bestCost = cost; best = hh; }
@@ -445,10 +452,15 @@ function autopilot() {
   }
   const diff = wrapAngle(best - P.h);
   const agl = P.pos.y - groundOrWater(P.pos.x, P.pos.z);
-  const look = groundH(P.pos.x + Math.sin(P.h) * 80, P.pos.z + Math.cos(P.h) * 80);
-  const aglAhead = P.pos.y - look;
+  // predicted height above the ground over the next ~2 s along the current flight path
+  let aglAhead = agl;
+  for (const d of [15, 30, 45, 60, 80]) {
+    const k = d / Math.max(P.V, 20);
+    const y = P.pos.y + P.vel.y * k;
+    aglAhead = Math.min(aglAhead, y - groundOrWater(P.pos.x + P.vel.x * k, P.pos.z + P.vel.z * k));
+  }
   const inRavine = P.pos.z > W.RZ0 + 60 && P.pos.z < W.RZ1 - 40 && W.ravDist(P.pos.x, P.pos.z) < 25;
-  let pitch = clamp(((inRavine ? 20 : 40) - Math.min(agl, aglAhead)) / 40, -0.6, 0.7);
+  let pitch = clamp(((inRavine ? 20 : 40) - aglAhead) / 18, -0.6, 0.9);
   if (!P.armed) pitch = 0;                                     // hands off during the exit
   else pitch = Math.min(pitch, (P.V * 3.6 - 150) / 40);   // a good pilot doesn't pull when slow
   if (state === 'fly' && P.pos.z > TZ - 520) pitch = 1;
@@ -545,7 +557,7 @@ function step(dt) {
       if (d < o.r + 0.6 && P.pos.y < o.top) hitOb = o;
       else if (state === 'fly' && d < o.r + 7 && P.pos.y < o.top + 6 && !P.nearIds.has(o.id)) {
         P.nearIds.add(o.id);
-        bonus(KNAPP_BONUS[o.kind] || 50, `KNAPP! ${o.kind}`, o.kind !== 'Baum');
+        bonus(KNAPP_BONUS[o.kind] || 50, `KNAPP! ${o.kind}`, o.kind !== 'Baum' && o.kind !== 'Felswand');
       }
     });
   }
@@ -556,6 +568,7 @@ function step(dt) {
     if (Math.abs(P.pos.x - b.x) > 150 || Math.abs(P.pos.z - b.z) > 150) continue;
     const [lx, lz] = toLocal(b, P.pos.x, P.pos.z);
     if (Math.abs(lx) < b.hx + 0.8 && Math.abs(lz) < b.hz + 0.8 && Math.abs(P.pos.y - b.y) < b.hy + 0.8) hitBox = b;
+    else if (state === 'fly' && BOX_BONUS.has(b.kind) && !P.nearIds.has(b.id) && Math.abs(lx) < b.hx + 6 && Math.abs(lz) < b.hz + 6 && Math.abs(P.pos.y - b.y) < b.hy + 6) { P.nearIds.add(b.id); bonus(KNAPP_BONUS[b.kind], `KNAPP! ${b.kind}`); }
   }
   // fences and wires: test whether this frame's path crossed one
   let hitLine = null;
