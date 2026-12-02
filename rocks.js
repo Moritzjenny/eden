@@ -37,14 +37,14 @@ export function buildRocks(W) {
   const put = (kind, x, y, z, sx, sy, sz, yaw, tilt = 0.08) => {
     const m = new THREE.Matrix4().compose(pv.set(x, y, z), q.setFromEuler(e.set((R() - 0.5) * tilt, yaw, (R() - 0.5) * tilt)), sv.set(sx, sy, sz));
     const c = new THREE.Color(R.pick(TINTS)).multiplyScalar(R.range(0.85, 1.05));
-    if (y > 1030) c.lerp(SNOWY, smooth(1030, 1090, y) * (0.75 + 0.25 * Math.abs(Math.sin(x * 12.9898 + z * 78.233))));      // snowed-in rock above the snow line
+    if (!W.CITY && y > 1030) c.lerp(SNOWY, smooth(1030, 1090, y) * (0.75 + 0.25 * Math.abs(Math.sin(x * 12.9898 + z * 78.233))));      // snowed-in rock above the snow line
     items[kind].push({ x, z, m, c });
   };
   const { NX, NZ, X0, Z0, CS, HF } = W, N1 = NX + 1;
   // nearest canyon centre line point (main ravine or one of the cuts) with its floor half width
   const canyonCentre = (x, z) => {
     let best = null;
-    if (z > W.RZ0 && z < W.RZ1) { const rx = W.ravineX(z); if (Math.abs(x - rx) < 70) { const slot = z > 500 && z < 760; best = { x: rx, z, fw: slot ? 6 : 11, floor: W.groundH(rx, z), d: Math.abs(x - rx) }; } }
+    if (z > W.RZ0 && z < W.RZ1) { const rx = W.ravineX(z); if (Math.abs(x - rx) < 70) { const slot = z > W.SLOT[0] && z < W.SLOT[1]; best = { x: rx, z, fw: slot ? 6 : 11, floor: W.groundH(rx, z), d: Math.abs(x - rx) }; } }
     const c = W.cutNear(x, z);
     if (c && c.d < c.s.rw && (!best || c.d < best.d)) best = { x: c.s.x, z: c.s.z, fw: c.s.fw, floor: c.s.f, d: c.d };
     return best;
@@ -60,7 +60,7 @@ export function buildRocks(W) {
     const x = X0 + (ix + 0.5) * CS, z = Z0 + (iz + 0.5) * CS;
     if (W.roadDist(x, z) < 11 || Math.hypot(x, z) < 40) continue;
     if (Math.abs(x - W.TX) < 70 && Math.abs(z - W.TZ) < 55) continue;
-    if (R() > (drop > 30 ? 0.3 : drop > 18 ? 0.17 : 0.08)) continue;
+    if (R() > (drop > 30 ? 0.3 : drop > 18 ? 0.17 : 0.08) * (W.CITY && !W.inCanyon(x, z, 30) ? 0.3 : 1)) continue;   // (city: the hills are wooded, the rock shows in the canyons)
     const gx = ((b - a) + (d - c)) / (2 * CS), gz = ((c - a) + (d - b)) / (2 * CS), g = Math.hypot(gx, gz) || 1;
     const ox = -gx / g, oz = -gz / g, yaw = Math.atan2(ox, oz);
     const hc = (a + b + c + d) / 4;
@@ -105,7 +105,7 @@ export function buildRocks(W) {
   ];
   for (const zone of towerZone) {
     for (let t = 0, made = 0; made < zone.n && t < 600; t++) {
-      const z = R.range(zone.z0, zone.z1), x = W.meander(z) + R.range(zone.x0, zone.x1);
+      const z = R.range(zone.z0, zone.z1), x = W.meander(z) + W.SGN * R.range(zone.x0, zone.x1);
       if (W.inCanyon(x, z, 14) || W.roadDist(x, z) < 22 || W.slopeAt(x, z) > 0.9) continue;
       if (towers.some(o => Math.hypot(o.x - x, o.z - z) < 45)) continue;
       const r = R.range(5, 11), h = R.range(26, 82), y = W.groundH(x, z) - 3;
@@ -161,7 +161,7 @@ export function buildRocks(W) {
 
   // ---------- rock roof over the slot of the main ravine ----------
   {
-    const z = 625, x = W.ravineX(z);
+    const z = W.ROOF_Z, x = W.ravineX(z);
     let tx = W.ravineX(z + 6) - W.ravineX(z - 6), tz = 12; const l = Math.hypot(tx, tz); tx /= l; tz /= l;
     const ax = tz, az = -tx, rot = Math.atan2(-az, ax);
     const floor = W.groundH(x, z), rim = W.h0(x, z);
@@ -177,7 +177,7 @@ export function buildRocks(W) {
 
   // ---------- sea stacks off the cliffs ----------
   let stacks = 0;
-  for (const [x, off, r, h] of [[-860, 120, 12, 66], [-470, 95, 15, 84], [-400, 190, 9, 48], [-60, 230, 10, 56], [330, 100, 16, 98], [410, 185, 11, 62], [500, 290, 8, 40], [880, 140, 13, 76], [960, 230, 9, 44]]) {
+  if (!W.CITY) for (const [x, off, r, h] of [[-860, 120, 12, 66], [-470, 95, 15, 84], [-400, 190, 9, 48], [-60, 230, 10, 56], [330, 100, 16, 98], [410, 185, 11, 62], [500, 290, 8, 40], [880, 140, 13, 76], [960, 230, 9, 44]]) {
     const z = W.coastZ(x) + 55 + off, y0 = W.SEA_Y - 10, H = h + 10;
     put('column', x, y0 + H / 2, z, r * 2, H, r * R.range(1.6, 2.1), R() * Math.PI, 0.05);
     put('block', x + R.range(-1.5, 1.5), y0 + H + 1.5, z + R.range(-1.5, 1.5), r * 2.3, 4, r * 2.1, R() * Math.PI, 0.1);

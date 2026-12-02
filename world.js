@@ -7,6 +7,7 @@ import { buildBuildings } from './buildings.js';
 import { buildForest } from './forest.js';
 import { buildLines } from './lines.js';
 import { buildRocks } from './rocks.js';
+import { planCity } from './city.js';
 
 // ============================================================
 //  The world: a mountainside dropping to the sea.
@@ -21,12 +22,22 @@ const NX = (X1 - X0) / CS, NZ = (Z1 - Z0) / CS;
 const ZS = 1860;                 // the terrace (shelf) starts here
 const COAST_Z = 2390;            // cliff edge to the sea
 
-export function buildWorld({ scene, renderer, sunDir }) {
-  const R = rng(4242);
-  const W = { scene, renderer, sunDir, R, START_Y, X0, X1, Z0, Z1, CS, NX, NZ, ZS, COAST_Z };
+const FBM = fbm, RIDGED = ridged;
+
+// level 'eden': the alpine valley. level 'city': the same kind of mountain with another line down it,
+// a high-rise city on the slopes and the terrace, and a harbour instead of sea cliffs.
+export function buildWorld({ scene, renderer, sunDir, level = 'eden', fog = null }) {
+  const CITY = level === 'city', SGN = CITY ? -1 : 1;      // the city mountain is laid out the other way round
+  const R = rng(CITY ? 8181 : 4242);
+  const W = { scene, renderer, sunDir, fog, R, START_Y, X0, X1, Z0, Z1, CS, NX, NZ, ZS, COAST_Z, level, CITY, SGN };
+  // the city has its own relief: the same noise, sampled somewhere else
+  const fbm = CITY ? (x, z, o) => FBM(x + 613.7, z - 271.3, o) : FBM;
+  const ridged = CITY ? (x, z, o) => RIDGED(x - 427.1, z + 158.9, o) : RIDGED;
 
   // ---------- the natural line and the long profile ----------
-  const meander = z => (150 * Math.sin(z / 760) + 55 * Math.sin(z / 300 + 1)) * smooth(0, 450, z);
+  const meander = CITY
+    ? z => -(170 * Math.sin(z / 640) + 50 * Math.sin(z / 250 + 2)) * smooth(0, 450, z)
+    : z => (150 * Math.sin(z / 760) + 55 * Math.sin(z / 300 + 1)) * smooth(0, 450, z);
   W.meander = meander;
   const traj = handsOffPath(START_Y, 2700);
   let ti = 0;
@@ -37,7 +48,9 @@ export function buildWorld({ scene, renderer, sunDir }) {
   // above the terrace the slope steepens (a bluff): the pilot gains height for flare and canopy
   for (let z = 0; z <= Z1 + 8; z += PSTEP) PROF.push(z <= ZS ? trajY(z) - aglT(z) - 120 * smooth(ZS - 300, ZS, z) : 0);
   const shelfY0 = PROF[Math.round(ZS / PSTEP)];
-  for (let i = 0, z = 0; z <= Z1 + 8; i++, z += PSTEP) if (z > ZS) PROF[i] = shelfY0 - (z - ZS) * 0.075 - 22 * smooth(ZS, ZS + 160, z);
+  // (city: the lower town on the reclaimed land is nearly level)
+  const shelfFall = CITY ? z => 0.075 * Math.min(z - ZS, 240) + 0.026 * Math.max(0, z - ZS - 240) : z => (z - ZS) * 0.075;
+  for (let i = 0, z = 0; z <= Z1 + 8; i++, z += PSTEP) if (z > ZS) PROF[i] = shelfY0 - shelfFall(z) - 22 * smooth(ZS, ZS + 160, z);
   const lineH = z => {
     if (z < -20) return START_Y + (-z - 20) * 0.85 + 20 * smooth(-20, -60, z);
     if (z <= 0) return START_Y;
@@ -47,22 +60,29 @@ export function buildWorld({ scene, renderer, sunDir }) {
   W.lineH = lineH;
   W.trajY = trajY;
   // the coast: gently waving cliffs, and a headland with a lighthouse sticking out into the sea
-  const CAPE = { x: 540, len: 250 };
-  const capeShape = x => 1 - smooth(55, 200, Math.abs(x - CAPE.x + 18 * Math.sin(x / 37)));
-  const coastZ = x => COAST_Z + 45 * Math.sin(x / 310 + 0.6) + 25 * Math.sin(x / 120) + CAPE.len * capeShape(x);
+  // (city: a straight quay and a square of reclaimed land for the container terminal)
+  const CAPE = CITY ? { x: -690, len: 210 } : { x: 540, len: 250 };
+  const capeShape = CITY ? x => 1 - smooth(215, 235, Math.abs(x - CAPE.x)) : x => 1 - smooth(55, 200, Math.abs(x - CAPE.x + 18 * Math.sin(x / 37)));
+  const coastZ = CITY
+    ? x => COAST_Z + 90 + 12 * Math.sin(x / 310 + 0.6) + 5 * Math.sin(x / 120) + CAPE.len * capeShape(x)
+    : x => COAST_Z + 45 * Math.sin(x / 310 + 0.6) + 25 * Math.sin(x / 120) + CAPE.len * capeShape(x);
   CAPE.z = coastZ(CAPE.x) - 62;
   W.CAPE = CAPE;
-  const SHELF_END = lineH(COAST_Z);
-  const SEA_Y = SHELF_END - 135;
+  const SHELF_END = lineH(CITY ? COAST_Z + 90 : COAST_Z);
+  const QUAY = 4.5;                                  // city: the waterfront lies this high above the harbour
+  const SEA_Y = CITY ? SHELF_END - 9 : SHELF_END - 135;
   W.SEA_Y = SEA_Y; W.coastZ = coastZ;
 
   // ---------- the creek ravine ----------
   const RZ0 = 240, RZ1 = ZS - 20;
-  const ravineX = z => meander(z) + 22 * Math.sin(z / 140 + 0.4) * smooth(RZ0, RZ0 + 200, z);
-  const ravineDepth = z => 62 * smooth(RZ0, RZ0 + 160, z) * (1 - smooth(RZ1 - 120, RZ1, z)) + 5 * smooth(RZ1 - 200, RZ1, z);
-  const slotMask = z => smooth(500, 560, z) * (1 - smooth(700, 760, z));   // narrow slot section
-  W.ravineX = ravineX; W.RZ0 = RZ0; W.RZ1 = RZ1;
-  const ravDist = (x, z) => (z > RZ0 - 40 && z < COAST_Z + 40) ? Math.abs(x - ravineX(Math.min(z, RZ1 + 300))) : 1e9;
+  const ravineX = z => meander(z) + 22 * Math.sin(z / 140 + (CITY ? 2.3 : 0.4)) * smooth(RZ0, RZ0 + 200, z);
+  // (city: the creek disappears into a culvert where the town begins)
+  const CREEK_END = CITY ? RZ1 + 70 : COAST_Z + 40;
+  const ravineDepth = z => 62 * smooth(RZ0, RZ0 + 160, z) * (1 - smooth(RZ1 - 120, RZ1, z)) + 5 * smooth(RZ1 - 200, RZ1, z) * (CITY ? 1 - smooth(RZ1 + 24, RZ1 + 66, z) : 1);
+  const SLOT = CITY ? [1020, 1270] : [500, 760];
+  const slotMask = z => smooth(SLOT[0], SLOT[0] + 60, z) * (1 - smooth(SLOT[1] - 60, SLOT[1], z));   // narrow slot section
+  W.ravineX = ravineX; W.RZ0 = RZ0; W.RZ1 = RZ1; W.SLOT = SLOT; W.ROOF_Z = CITY ? 1125 : 625;
+  const ravDist = (x, z) => (z > RZ0 - 40 && z < CREEK_END) ? Math.abs(x - ravineX(Math.min(z, RZ1 + 300))) : 1e9;
   W.ravDist = ravDist;
 
   // ---------- granite outcrops (some too tall to clear when low) ----------
@@ -78,13 +98,13 @@ export function buildWorld({ scene, renderer, sunDir }) {
   }
   W.OUT = OUT;
 
-  const BANDS = [{ Z: 665, drop: 42 }, { Z: 1095, drop: 52 }, { Z: 1300, drop: 34 }];
+  const BANDS = CITY ? [{ Z: 878, drop: 48 }, { Z: 1300, drop: 30 }, { Z: 1508, drop: 40 }] : [{ Z: 665, drop: 42 }, { Z: 1095, drop: 52 }, { Z: 1300, drop: 34 }];
   const bandZ = (b, x) => b.Z + 26 * Math.sin(x / 150 + b.Z) + 10 * Math.sin(x / 53);
   const bandOffset = (x, z) => {
     let o = 0;
-    const dx = Math.abs(x - meander(z));
+    const sd = (x - meander(z)) * SGN, dx = Math.abs(sd);
     // left of the line the bands run far out; on the right they stop at the ravine so the Riss keeps falling evenly
-    const span = x < meander(z) ? 1 - smooth(300, 380, dx) : 1 - smooth(95, 150, dx);
+    const span = sd < 0 ? 1 - smooth(300, 380, dx) : 1 - smooth(95, 150, dx);
     if (span <= 0) return 0;
     for (const b of BANDS) { const bz = bandZ(b, x); if (z > bz - 8 && z < bz + 340) o -= b.drop * span * (smooth(bz - 5, bz + 5, z) - smooth(bz + 5, bz + 330, z)); }
     return o;
@@ -104,6 +124,7 @@ export function buildWorld({ scene, renderer, sunDir }) {
     const crest = 1 - Math.abs(Math.sin(u / 190 * Math.PI));          // 1 on the crest line, 0 in the couloir
     const amp = 80 + 70 * clamp(fbm(x * 0.0018 + 5, z * 0.0018) + 0.5, 0, 1);
     const notch = 1 - 0.5 * smooth(0.5, 0.78, fbm(x * 0.012 + 3, z * 0.012 + 8) + 0.5);   // gaps in the crest
+    if (CITY) return fl * amp * 0.5 * (crest * (0.75 + 0.25 * notch) - 0.2);              // rounder, wooded hills
     return fl * amp * (Math.pow(crest, 1.5) * notch - 0.25);
   }
   W.flankMask = (x, z) => flankMask(x, z, x - meander(z), smooth(ZS - 120, ZS + 60, z));
@@ -113,7 +134,8 @@ export function buildWorld({ scene, renderer, sunDir }) {
     const shelf = smooth(ZS - 120, ZS + 60, z);
     let h = lineH(z);
     // broad bowl rising to side ridges
-    h += (dx / 900) ** 2 * 120 + Math.max(0, Math.abs(dx) - 820) * 0.6 * (1 - 0.6 * shelf);
+    // (city: the terrace stays level right across, the hills end in a bluff behind the town)
+    h += (dx / 900) ** 2 * 120 * (CITY ? 1 - 0.88 * shelf : 1) + Math.max(0, Math.abs(dx) - 820) * (CITY ? 0.46 : 0.6) * (1 - (CITY ? 0.96 : 0.6) * shelf);
     // ribs and gullies running down the fall line, rolling ground
     h += ((ridged(x * 0.0042, z * 0.0013) - 0.55) * 46 + fbm(x * 0.003, z * 0.003) * 26) * calm * (1 - 0.8 * shelf);
     h += Math.sin(z / 170 + fbm(x * 0.003, z * 0.003) * 3) * 5 * calm * (1 - shelf);
@@ -121,7 +143,7 @@ export function buildWorld({ scene, renderer, sunDir }) {
     h += bandOffset(x, z);
     h += flankRelief(x, z, dx, shelf);
     // the knoll on the headland
-    { const dk = Math.hypot(x - CAPE.x, z - CAPE.z); if (dk < 120) h += 24 * (1 - smooth(14, 120, dk)); }
+    if (!CITY) { const dk = Math.hypot(x - CAPE.x, z - CAPE.z); if (dk < 120) h += 24 * (1 - smooth(14, 120, dk)); }
     // summit: rocky dome behind and beside the exit
     if (z < 120) h += Math.max(0, 1 - Math.hypot(x / 260, (z + 60) / 200)) * 55 * smooth(-10, 30, Math.abs(x) - 15);
     // outcrops: steep sides, rounded tops
@@ -190,7 +212,7 @@ export function buildWorld({ scene, renderer, sunDir }) {
   const CH = 30, cutHash = new Map();
   const ravFloorAt = z => { const zc = Math.min(z, RZ1 + 300); return lineH(zc) - ravineDepth(zc) + bandOffset(ravineX(zc), zc); };
   for (const def of CUT_DEFS) {
-    const ctrl = def.ctrl.map(([dx, z]) => new THREE.Vector3(dx === 'J' ? ravineX(z) : meander(z) + dx, 0, z));
+    const ctrl = def.ctrl.map(([dx, z]) => new THREE.Vector3(dx === 'J' ? ravineX(z) : meander(z) + dx * SGN, 0, z));
     const curve = new THREE.CatmullRomCurve3(ctrl, false, 'centripetal');
     const n = Math.ceil(curve.getLength() / 4);
     const pts = curve.getSpacedPoints(n);
@@ -273,6 +295,14 @@ export function buildWorld({ scene, renderer, sunDir }) {
   // the coast: terrace edge falls as a cliff into the sea
   function coast(x, z, h) {
     const cz = coastZ(x);
+    if (CITY) {
+      // the waterfront: the ground levels out towards a quay wall
+      const zq = cz - CAPE.len * capeShape(x);          // the shore without the reclaimed land: all of that is level
+      if (z < zq - 120) return h;
+      const quay = SEA_Y + QUAY;
+      h = lerp(h, quay, smooth(zq - 120, zq - 34, z));
+      return lerp(h, SEA_Y - 11, smooth(cz - 4, cz + 8, z));
+    }
     if (z < cz - 10) return h;
     const t = smooth(cz - 10, cz + 55, z);
     return lerp(h, SEA_Y - 18, t);
@@ -305,9 +335,10 @@ export function buildWorld({ scene, renderer, sunDir }) {
 
   // ---------- roads: path, levels, carve into the heightfield ----------
   buildRoads.plan(W);     // centrelines + levels, carves road beds and bridges into HF
+  if (CITY) planCity(W);  // parks, the racecourse, how high the town builds
   // creek water level along the ravine and over the terrace
   const RSTEP = 4, riverY = [], falls = [];
-  const riverZ1 = coastZ(ravineX(COAST_Z)) + 4;
+  const riverZ1 = CITY ? RZ1 + 52 : coastZ(ravineX(COAST_Z)) + 4;
   {
     let prev = Infinity;
     for (let z = RZ0 + 60; z <= riverZ1; z += RSTEP) {
@@ -317,7 +348,7 @@ export function buildWorld({ scene, renderer, sunDir }) {
       if (prev - y > 3 && prev !== Infinity && !falls.some(f => z - f.z < 25)) falls.push({ x, y, z });
       riverY.push(y); prev = y;
     }
-    falls.push({ x: ravineX(RZ1 + 300), y: SEA_Y + 2, z: riverZ1 + 30, big: true });
+    if (!CITY) falls.push({ x: ravineX(RZ1 + 300), y: SEA_Y + 2, z: riverZ1 + 30, big: true });
   }
   const RIV0 = RZ0 + 60;
   const riverYAt = z => { const i = clamp((z - RIV0) / RSTEP, 0, riverY.length - 1), i0 = Math.floor(i), i1 = Math.min(i0 + 1, riverY.length - 1); return lerp(riverY[i0], riverY[i1], i - i0); };
@@ -331,12 +362,13 @@ export function buildWorld({ scene, renderer, sunDir }) {
     const zl = LAKE.z + (LAKE.r + 15) / LAKE.el;
     let zf = zl + 6; while (zf < zl + 60 && W.groundH(LAKE.x, zf) - W.groundH(LAKE.x, zf + 6) > 3) zf += 3;
     LAKE.fall = { x: LAKE.x, z0: zl, z1: zf, y1: W.groundH(LAKE.x, zf) };
-    falls.splice(falls.length - 1, 0, { x: LAKE.x, y: LAKE.fall.y1 + 0.5, z: zf - 2 });
+    falls.splice(CITY ? falls.length : falls.length - 1, 0, { x: LAKE.x, y: LAKE.fall.y1 + 0.5, z: zf - 2 });
   }
   W.groundOrWater = (x, z) => Math.max(W.groundH(x, z), waterAt(x, z));
   W.isWater = (x, z) => W.groundH(x, z) < waterAt(x, z);
   W.inSea = inSea;
-  W.waterName = (x, z) => inSea(x, z) ? 'Ab ins Meer' : inLake(x, z) ? 'Ab in den See' : 'Ab in den Bach';
+  W.waterName = (x, z) => inSea(x, z) ? (CITY ? 'Ab ins Hafenbecken' : 'Ab ins Meer') : inLake(x, z) ? 'Ab in den See' : 'Ab in den Bach';
+  W.riverZ1 = riverZ1;
   W.falls = falls; W.riverYAt = riverYAt; W.inCreek = inCreek;
   W.slopeAt = (x, z) => { const e = 4; return Math.hypot(W.groundH(x + e, z) - W.groundH(x - e, z), W.groundH(x, z + e) - W.groundH(x, z - e)) / (2 * e); };
 
@@ -353,7 +385,18 @@ export function buildWorld({ scene, renderer, sunDir }) {
     for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) { const l = obstacles.get((cx + a) + ',' + (cz + b)); if (l) for (const o of l) fn(o); }
   };
   W.boxes = []; W.gates = []; W.wires = []; W.fences = []; W.flags = []; W.rotors = [];
-  W.addBox = (x, y, z, hx, hy, hz, rot, kind) => W.boxes.push({ x, y, z, hx, hy, hz, c: Math.cos(rot), s: Math.sin(rot), kind, id: 'b' + W.boxes.length });
+  // boxes also go into a coarse grid: W.boxesNear(x, z) lists every box within ~45 m of the point
+  const BXC = 60, boxGrid = new Map(), NOBOX = [];
+  W.addBox = (x, y, z, hx, hy, hz, rot, kind) => {
+    const b = { x, y, z, hx, hy, hz, c: Math.cos(rot), s: Math.sin(rot), kind, id: 'b' + W.boxes.length };
+    W.boxes.push(b);
+    const r = Math.hypot(hx, hz) + 45;
+    for (let cx = Math.floor((x - r) / BXC); cx <= Math.floor((x + r) / BXC); cx++) for (let cz = Math.floor((z - r) / BXC); cz <= Math.floor((z + r) / BXC); cz++) {
+      const k = cx + ',' + cz; if (!boxGrid.has(k)) boxGrid.set(k, []); boxGrid.get(k).push(b);
+    }
+    return b;
+  };
+  W.boxesNear = (x, z) => boxGrid.get(Math.floor(x / BXC) + ',' + Math.floor(z / BXC)) || NOBOX;
   W.addGate = (x, z, rot, hw, y0, y1, label, bonus) => W.gates.push({ x, z, c: Math.cos(rot), s: Math.sin(rot), hw, y0, y1, label, bonus, done: false });
 
   // ---------- land use (used by terrain colouring, trees, grass) ----------
@@ -363,9 +406,17 @@ export function buildWorld({ scene, renderer, sunDir }) {
     f += 0.5 * (1 - smooth(70, 160, d)) * smooth(10, 22, d) * smooth(RZ0, RZ0 + 150, z);
     const c = cutNear(x, z);
     if (c) f += 0.45 * (1 - smooth(c.s.rw, c.s.rw + 90, c.d));
+    const lakeWoods = () => { const dl = lakeD(x, z); return dl < LAKE.r + 90 ? 0.55 * smooth(LAKE.r + 6, LAKE.r + 22, dl) * (1 - smooth(LAKE.r + 40, LAKE.r + 90, dl)) * smooth(-0.2, 0.5, (LAKE.z - z) / dl) : 0; };   // woods behind the tarn
+    if (CITY) {
+      f += 0.16 + lakeWoods() + 0.3 * W.flankMask(x, z);  // subtropical: green right up the hill
+      f -= 0.8 * (1 - smooth(90, 300, z));                // open ground around the exit
+      f -= 1.5 * smooth(ZS - 50, ZS + 30, z);             // the town: trees only in its parks
+      if (W.parkAt) f += W.parkAt(x, z);
+      return f;
+    }
     f -= 0.7 * (1 - smooth(140, 380, z));                 // alpine: open ground near the top
     f -= 0.6 * smooth(ZS - 60, ZS + 60, z);               // terrace: gardens, not forest
-    { const dl = lakeD(x, z); if (dl < LAKE.r + 90) f += 0.55 * smooth(LAKE.r + 6, LAKE.r + 22, dl) * (1 - smooth(LAKE.r + 40, LAKE.r + 90, dl)) * smooth(-0.2, 0.5, (LAKE.z - z) / dl); }   // woods behind the tarn
+    f += lakeWoods();
     f -= 1.3 * smooth(960, 1050, W.groundH(x, z));        // tree line
     return f;
   };
@@ -386,8 +437,7 @@ export function buildWorld({ scene, renderer, sunDir }) {
   buildRocks(W);
   buildForest(W);
   buildStartAndTarget(W);
-  buildLighthouse(W);
-  buildIslands(W);
+  if (!CITY) { buildLighthouse(W); buildIslands(W); }
 
   W.autoPathX = z => z < RZ0 - 80 ? lerp(0, ravineX(RZ0), smooth(0, RZ0, z)) : ravineX(Math.min(z, RZ1));
   W.update = (dt, time, cam, heading) => {
@@ -395,6 +445,7 @@ export function buildWorld({ scene, renderer, sunDir }) {
     for (const r of W.rotors) r.rotation.z += dt * 1.2;
     for (let i = 0; i < W.flags.length; i++) W.flags[i].rotation.y = Math.sin(time * 4 + i) * 0.35;
     W.updateTraffic(dt);
+    if (W.cityUpdate) W.cityUpdate(dt, time);
     W.updateForest(cam);
     W.grass.update(cam.x + Math.sin(heading) * 55, cam.z + Math.cos(heading) * 55, time);
   };
@@ -502,6 +553,7 @@ function buildTerrain(W) {
   };
   // per-vertex land use: tint + weights (grass, dirt, rock, snow)
   const tint = new THREE.Color();
+  const PAVED = new THREE.Color(1.12, 1.1, 1.06), LAWN = new THREE.Color(0.86, 1.12, 0.7);
   const FIELD = { rape: new THREE.Color(1.45, 1.25, 0.35), crop: new THREE.Color(0.7, 0.95, 0.62), plowed: new THREE.Color(0.95, 0.8, 0.68), wheat: new THREE.Color(1.3, 1.12, 0.62) };
   const landUse = (x, z, h, ny, out) => {
     let dirt = 0, rock = 0;
@@ -516,11 +568,19 @@ function buildTerrain(W) {
     rock = Math.max(rock, (1 - smooth(60, 300, z)) * smooth(0.1, 0.5, fbm(x * 0.01, z * 0.01) + 0.2));   // summit
     for (const o of W.OUT) { const d = Math.hypot(x - o.x, z - o.z); if (d < o.r * o.el) rock = Math.max(rock, 0.95 * (1 - smooth(o.r * 0.7, o.r * o.el, d))); }
     dirt = Math.max(dirt, smooth(0.25, 0.5, fbm(x * 0.007 + 40, z * 0.007)) * 0.6 * (1 - smooth(ZSi(W) - 50, ZSi(W) + 50, z)));
-    if (z > W.coastZ(x) - 25) rock = Math.max(rock, smooth(W.coastZ(x) - 25, W.coastZ(x), z));
+    if (!W.CITY && z > W.coastZ(x) - 25) rock = Math.max(rock, smooth(W.coastZ(x) - 25, W.coastZ(x), z));
     const j = 0.92 + hash2(Math.floor(x / 7), Math.floor(z / 7)) * 0.16;
     tint.setRGB(j, j, j * (0.96 + 0.08 * fbm(x * 0.004, z * 0.004)));
     // the terrace: a patchwork of fields between the streets
-    const cz0 = W.coastZ(x), fieldZone = smooth(W.ZS + 40, W.ZS + 100, z) * (1 - smooth(cz0 - 70, cz0 - 40, z));
+    const cz0 = W.coastZ(x), fieldZone = W.CITY ? 0 : smooth(W.ZS + 40, W.ZS + 100, z) * (1 - smooth(cz0 - 70, cz0 - 40, z));
+    if (W.CITY) {
+      // the town: paved ground between the buildings, lawns in the parks and on the racecourse
+      const green = W.greenAt ? W.greenAt(x, z) : 0;
+      const paved = smooth(W.ZS - 20, W.ZS + 50, z) * (1 - green);
+      if (paved > 0) { dirt *= 1 - paved; rock = Math.max(rock, paved * 0.92); tint.lerp(PAVED, paved * 0.85); }
+      if (green > 0) { dirt *= 1 - green; rock *= 1 - green; tint.lerp(LAWN, green * 0.7); }
+      if (W.trackAt(x, z)) dirt = 1;                     // under the tracks of the racecourse: no grass blades
+    }
     if (fieldZone > 0.5 && rd > 16 && fd < 0.3 && !(Math.abs(x - W.TX) < 60 && Math.abs(z - W.TZ) < 45) && d > 22) {
       const fx = x * 0.94 + z * 0.34, fz = -x * 0.34 + z * 0.94;
       const kind = hash2(Math.floor(fx / 74) * 7 + 3, Math.floor(fz / 46) * 13 + 1);
@@ -532,7 +592,7 @@ function buildTerrain(W) {
       else if (kind < 0.66) { tint.lerp(FIELD.wheat, inner); dirt *= 1 - inner; }
     }
     out[0] = 1 - dirt; out[1] = dirt; out[2] = rock;
-    out[3] = smooth(1000, 1085, h + 55 * fbm(x * 0.006 + 70, z * 0.006));   // snow line
+    out[3] = W.CITY ? 0 : smooth(1000, 1085, h + 55 * fbm(x * 0.006 + 70, z * 0.006));   // snow line
     return tint;
   };
   W.landUse = landUse;
@@ -590,7 +650,7 @@ function waterMaterial(W, params) {
 function buildWater(W, riverY, RIV0, RSTEP, riverZ1) {
   const { scene } = W;
   // sea
-  const sea = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000).rotateX(-Math.PI / 2), waterMaterial(W, { color: '#2d7fb0', roughness: 0.12, metalness: 0.1 }));
+  const sea = new THREE.Mesh(new THREE.PlaneGeometry(40000, 40000).rotateX(-Math.PI / 2), waterMaterial(W, { color: W.CITY ? '#2a7896' : '#2d7fb0', roughness: 0.12, metalness: 0.1 }));
   sea.position.set(0, W.SEA_Y, 4000);
   sea.receiveShadow = true;
   scene.add(sea);
@@ -607,7 +667,7 @@ function buildWater(W, riverY, RIV0, RSTEP, riverZ1) {
     scene.add(sheet);
   }
   // surf line along the cliff foot
-  {
+  if (!W.CITY) {
     const pos = [];
     for (let x = W.X0 - 200; x < W.X1 + 200; x += 12) {
       const z0 = W.coastZ(x) + 52, z1 = W.coastZ(x + 12) + 52;
@@ -642,6 +702,7 @@ function buildWater(W, riverY, RIV0, RSTEP, riverZ1) {
   m.receiveShadow = true;
   scene.add(m);
   // the creek falls off the sea cliff
+  if (W.CITY) return;
   const f = W.falls[W.falls.length - 1];
   const top = riverY[riverY.length - 1];
   const sheet = new THREE.Mesh(new THREE.PlaneGeometry(9, top - W.SEA_Y, 1, 8), new THREE.MeshLambertMaterial({ color: '#f2fbfd', transparent: true, opacity: 0.8, side: THREE.DoubleSide }));

@@ -45,7 +45,7 @@ function collides(W, S, from = 15) {
     let hit = null;
     W.forNearObs(p.x, p.z, o => { if (Math.hypot(o.x - p.x, o.z - p.z) < o.r + 2 && p.y < o.top + 1.5) hit = o.kind; });
     if (hit) return { z: p.z, kind: hit };
-    for (const b of W.boxes) {
+    for (const b of W.boxesNear(p.x, p.z)) {
       if (Math.abs(b.x - p.x) > b.hx + b.hz + 4 || Math.abs(b.z - p.z) > b.hx + b.hz + 4) continue;
       const dx = p.x - b.x, dz = p.z - b.z, lx = dx * b.c - dz * b.s, lz = dx * b.s + dz * b.c;
       if (Math.abs(lx) < b.hx + 1.5 && Math.abs(lz) < b.hz + 1.5 && Math.abs(p.y - b.y) < b.hy + 1.5) return { z: p.z, kind: b.kind };

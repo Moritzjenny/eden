@@ -2,6 +2,7 @@ import * as THREE from './vendor/three.module.min.js';
 import { clamp, lerp, smooth, rng } from './util.js';
 import { Soup, beam, boxS, mergeColored } from './geom.js';
 import { FACADE } from './textures.js';
+import { buildCity } from './city.js';
 
 // Houses with textured facades (windows, shutters, garage doors, shop fronts), slate roofs,
 // stone plinths, chimneys and balconies; a hamlet along the pass road with a building site
@@ -15,6 +16,7 @@ const tileUV = (t, u0f, u1f, v0f, v1f) => {    // sub-rectangle of atlas tile t 
 };
 
 export function buildBuildings(W) {
+  if (W.CITY) return buildCity(W, buildSite);
   const R = rng(3030);
   const SF = new Soup(), SR = new Soup(), SP = new Soup();   // facade, roof, plain
   const all = [];

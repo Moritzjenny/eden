@@ -180,3 +180,151 @@ export function softDot() {
   g.fillStyle = r; g.fillRect(0, 0, 64, 64);
   return canvasTex(c, { repeat: false });
 }
+
+// ------------------------------------------------------------------
+// High-rise facades for the harbour town. One tile is 4 bays x 4 floors and repeats over a whole wall.
+// RGB is the facade (walls white, so the building colour can tint them); alpha says how glassy a texel is
+// (0.5 = wall ... 1 = glass) and drives the sky reflection in the tower material.
+function facadeTile(w, h, draw) {
+  const c = document.createElement('canvas'), cm = document.createElement('canvas');
+  c.width = cm.width = w; c.height = cm.height = h;
+  const g = c.getContext('2d'), m = cm.getContext('2d');
+  m.fillStyle = '#000'; m.fillRect(0, 0, w, h);
+  let seed = 4711 + w * 3 + h; const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+  draw(g, m, rnd);
+  const a = g.getImageData(0, 0, w, h).data, b = m.getImageData(0, 0, w, h).data, out = new Uint8Array(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const i = (y * w + x) * 4, o = ((h - 1 - y) * w + x) * 4;      // row 0 of the data is the bottom of the wall
+    out[o] = a[i]; out[o + 1] = a[i + 1]; out[o + 2] = a[i + 2]; out[o + 3] = 128 + (b[i] >> 1);
+  }
+  const t = new THREE.DataTexture(out, w, h, THREE.RGBAFormat);
+  t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.anisotropy = 8;
+  t.needsUpdate = true;
+  return t;
+}
+const glassFill = (g, x, y, w, h, top, bot) => { const gr = g.createLinearGradient(0, y, 0, y + h); gr.addColorStop(0, top); gr.addColorStop(1, bot); g.fillStyle = gr; g.fillRect(x, y, w, h); };
+const speckle = (g, rnd, w, h, n, a) => { for (let i = 0; i < n; i++) { const v = 150 + rnd() * 100; g.fillStyle = `rgba(${v},${v},${v - 8},${a})`; g.fillRect(rnd() * w, rnd() * h, 2 + rnd() * 3, 2 + rnd() * 4); } };
+
+export function towerTextures() {
+  const C = 64;
+  // flats: a window per bay, air conditioners, curtains, a slab line per floor
+  const res = facadeTile(256, 256, (g, m, rnd) => {
+    g.fillStyle = '#f3f1eb'; g.fillRect(0, 0, 256, 256); speckle(g, rnd, 256, 256, 500, 0.12);
+    for (let fy = 0; fy < 4; fy++) for (let bx = 0; bx < 4; bx++) {
+      const x0 = bx * C, y0 = fy * C, wx = x0 + 12, wy = y0 + 11, ww = 40, wh = 30;
+      g.fillStyle = '#cfccc4'; g.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
+      glassFill(g, wx, wy, ww, wh, '#58728c', '#27384a');
+      m.fillStyle = '#fff'; m.fillRect(wx, wy, ww, wh);
+      if (rnd() < 0.35) { const cw = ww * (0.3 + rnd() * 0.5), cx = rnd() < 0.5 ? wx : wx + ww - cw; g.fillStyle = ['#d8cfb8', '#c9d3d6', '#e2d9c8', '#b9c4a8'][Math.floor(rnd() * 4)]; g.fillRect(cx, wy, cw, wh); m.fillStyle = '#333'; m.fillRect(cx, wy, cw, wh); }
+      g.fillStyle = '#d6d3cb'; g.fillRect(wx + ww / 2 - 1, wy, 2, wh);
+      g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(wx - 2, wy + wh + 2, ww + 4, 2);
+      if (rnd() < 0.5) { const ax = wx + 3 + rnd() * 16; g.fillStyle = '#b4b8bc'; g.fillRect(ax, wy + wh + 6, 17, 10); g.fillStyle = '#6f7479'; for (let k = 0; k < 4; k++) g.fillRect(ax + 2, wy + wh + 8 + k * 2, 13, 1); g.fillStyle = 'rgba(0,0,0,0.2)'; g.fillRect(ax, wy + wh + 16, 17, 2); }
+      g.fillStyle = 'rgba(0,0,0,0.09)'; g.fillRect(x0, y0 + 61, C, 3);
+    }
+    for (const x of [0, 128]) { g.fillStyle = 'rgba(0,0,0,0.16)'; g.fillRect(x, 0, 4, 256); g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(x + 4, 0, 2, 256); }
+    g.fillStyle = 'rgba(70,70,70,0.35)'; g.fillRect(59, 0, 2, 256); g.fillRect(187, 0, 2, 256);
+  });
+  // curtain wall: glass panes between thin mullions, a darker spandrel at every floor
+  const glass = facadeTile(256, 256, (g, m, rnd) => {
+    g.fillStyle = '#9fb3c0'; g.fillRect(0, 0, 256, 256);
+    for (let fy = 0; fy < 4; fy++) for (let px = 0; px < 8; px++) {
+      const x0 = px * 32, y0 = fy * C, l = 0.86 + rnd() * 0.22;
+      g.fillStyle = `rgb(${150 * l | 0},${176 * l | 0},${196 * l | 0})`; g.fillRect(x0, y0, 32, 46);
+      const gr = g.createLinearGradient(0, y0, 0, y0 + 46); gr.addColorStop(0, 'rgba(255,255,255,0.16)'); gr.addColorStop(1, 'rgba(0,10,25,0.18)'); g.fillStyle = gr; g.fillRect(x0, y0, 32, 46);
+      const k = 200 + rnd() * 55 | 0; m.fillStyle = `rgb(${k},${k},${k})`; m.fillRect(x0, y0, 32, 46);
+      g.fillStyle = `rgb(${96 * l | 0},${116 * l | 0},${134 * l | 0})`; g.fillRect(x0, y0 + 46, 32, 18);
+      m.fillStyle = '#8a8a8a'; m.fillRect(x0, y0 + 46, 32, 18);
+    }
+    g.fillStyle = '#c9d2d8'; m.fillStyle = '#000';
+    for (let px = 0; px < 8; px++) { g.fillRect(px * 32, 0, 2, 256); m.fillRect(px * 32, 0, 2, 256); }
+    for (let fy = 0; fy < 4; fy++) for (const dy of [45, 62]) { g.fillRect(0, fy * C + dy, 256, 2); m.fillRect(0, fy * C + dy, 256, 2); }
+  });
+  // ribbon windows: bands of glass between tiled parapets, a fin at every bay
+  const strip = facadeTile(256, 256, (g, m, rnd) => {
+    g.fillStyle = '#efede7'; g.fillRect(0, 0, 256, 256); speckle(g, rnd, 256, 256, 300, 0.1);
+    for (let fy = 0; fy < 4; fy++) {
+      const y0 = fy * C;
+      for (let k = 0; k < 16; k++) { const l = 0.85 + rnd() * 0.3; g.fillStyle = `rgb(${52 * l | 0},${74 * l | 0},${94 * l | 0})`; g.fillRect(k * 16, y0 + 8, 16, 30); }
+      const gr = g.createLinearGradient(0, y0 + 8, 0, y0 + 38); gr.addColorStop(0, 'rgba(160,200,230,0.28)'); gr.addColorStop(1, 'rgba(0,0,0,0.2)'); g.fillStyle = gr; g.fillRect(0, y0 + 8, 256, 30);
+      m.fillStyle = '#fff'; m.fillRect(0, y0 + 8, 256, 30);
+      g.fillStyle = '#d9d6ce'; m.fillStyle = '#000';
+      for (let k = 0; k < 16; k++) { g.fillRect(k * 16, y0 + 8, 1.5, 30); m.fillRect(k * 16, y0 + 8, 1.5, 30); }
+      g.fillStyle = 'rgba(0,0,0,0.14)'; g.fillRect(0, y0 + 38, 256, 3); g.fillRect(0, y0 + 60, 256, 1);
+      for (let k = 0; k < 32; k++) { g.fillStyle = 'rgba(0,0,0,0.05)'; g.fillRect(k * 8, y0 + 41, 1, 23); }
+    }
+    for (let bx = 0; bx < 4; bx++) { g.fillStyle = '#fbfaf6'; g.fillRect(bx * C, 0, 5, 256); m.fillStyle = '#000'; m.fillRect(bx * C, 0, 5, 256); g.fillStyle = 'rgba(0,0,0,0.2)'; g.fillRect(bx * C + 5, 0, 2, 256); }
+  });
+  // old tenements: stained render, mismatched windows, cages, washing and an air conditioner everywhere
+  const old = facadeTile(256, 256, (g, m, rnd) => {
+    g.fillStyle = '#e9e3d6'; g.fillRect(0, 0, 256, 256); speckle(g, rnd, 256, 256, 1400, 0.16);
+    const WASH = ['#d9534f', '#3f7fbf', '#f2f2f2', '#e8c547', '#5aa469', '#f08a5d', '#8e6bbf'];
+    for (let fy = 0; fy < 4; fy++) for (let bx = 0; bx < 4; bx++) {
+      const x0 = bx * C, y0 = fy * C, ww = 30 + rnd() * 14 | 0, wh = 24 + rnd() * 8 | 0, wx = x0 + (C - ww) / 2 + (rnd() - 0.5) * 6 | 0, wy = y0 + 11;
+      for (let k = 0; k < 3; k++) { g.fillStyle = `rgba(70,60,45,${0.05 + rnd() * 0.07})`; g.fillRect(wx + rnd() * ww, wy + wh, 2 + rnd() * 4, 14 + rnd() * 26); }
+      g.fillStyle = '#b9b3a4'; g.fillRect(wx - 2, wy - 2, ww + 4, wh + 4);
+      const lit = rnd() < 0.12;
+      glassFill(g, wx, wy, ww, wh, lit ? '#d9c98c' : '#4c6276', lit ? '#b89a56' : '#223040');
+      m.fillStyle = lit ? '#444' : '#ddd'; m.fillRect(wx, wy, ww, wh);
+      g.fillStyle = '#a9a394'; g.fillRect(wx + ww / 3, wy, 2, wh); g.fillRect(wx + 2 * ww / 3, wy, 2, wh);
+      const r = rnd();
+      if (r < 0.3) { g.strokeStyle = 'rgba(60,60,60,0.75)'; g.lineWidth = 1; for (let k = 0; k <= 6; k++) { g.beginPath(); g.moveTo(wx - 3 + k * (ww + 6) / 6, wy + 4); g.lineTo(wx - 3 + k * (ww + 6) / 6, wy + wh + 4); g.stroke(); } for (const dy of [4, wh / 2 + 4, wh + 4]) { g.beginPath(); g.moveTo(wx - 3, wy + dy); g.lineTo(wx + ww + 3, wy + dy); g.stroke(); } m.fillStyle = '#666'; m.fillRect(wx - 3, wy + 4, ww + 6, wh); }
+      else if (r < 0.62) { g.fillStyle = '#7a7468'; g.fillRect(wx - 4, wy + wh + 5, ww + 8, 1); for (let k = 0, xx = wx - 3; xx < wx + ww; k++) { const lw = 4 + rnd() * 6; g.fillStyle = WASH[Math.floor(rnd() * WASH.length)]; g.fillRect(xx, wy + wh + 6, lw, 6 + rnd() * 7); xx += lw + 1 + rnd() * 3; } }
+      if (rnd() < 0.7) { const ax = rnd() < 0.5 ? wx - 1 : wx + ww - 15; g.fillStyle = '#a9adb0'; g.fillRect(ax, wy + wh - 9, 16, 10); g.fillStyle = '#5f6468'; for (let k = 0; k < 4; k++) g.fillRect(ax + 2, wy + wh - 7 + k * 2, 12, 1); m.fillStyle = '#000'; m.fillRect(ax, wy + wh - 9, 16, 10); }
+      g.fillStyle = 'rgba(0,0,0,0.12)'; g.fillRect(x0, y0 + 61, C, 3);
+    }
+    g.fillStyle = 'rgba(60,55,50,0.55)'; for (const x of [62, 126, 190, 254]) g.fillRect(x, 0, 2, 256);
+  });
+  // street level, 4 bays x 2 floors: shop fronts under signboards, a floor of louvres and windows above
+  const shop = facadeTile(256, 128, (g, m, rnd) => {
+    g.fillStyle = '#d8d4cb'; g.fillRect(0, 0, 256, 128);
+    const SIGN = ['#d8322a', '#f2c230', '#1f8a4c', '#2a6fc9', '#f4f1ea', '#e86a1c', '#b3247a', '#18a5a5'];
+    for (let bx = 0; bx < 4; bx++) {
+      const x0 = bx * C;
+      // upper floor
+      g.fillStyle = '#c9c5bb'; g.fillRect(x0, 0, C, 64);
+      if (rnd() < 0.5) { for (let k = 0; k < 9; k++) { g.fillStyle = k % 2 ? '#8f8b82' : '#b5b1a7'; g.fillRect(x0 + 6, 12 + k * 4, C - 12, 4); } }
+      else { glassFill(g, x0 + 8, 12, C - 16, 34, '#5a7288', '#2b3b4b'); m.fillStyle = '#fff'; m.fillRect(x0 + 8, 12, C - 16, 34); g.fillStyle = '#c9c5bb'; g.fillRect(x0 + C / 2 - 1, 12, 2, 34); }
+      // signboard and shop front
+      const sc = SIGN[Math.floor(rnd() * SIGN.length)];
+      g.fillStyle = sc; g.fillRect(x0 + 2, 60, C - 4, 18);
+      g.fillStyle = sc === '#f4f1ea' || sc === '#f2c230' ? '#c0281e' : '#fff7d8';
+      for (let k = 0; k < 4; k++) g.fillRect(x0 + 9 + k * 12, 64, 8, 10);
+      glassFill(g, x0 + 5, 82, C - 10, 46, '#3d5266', '#161f2a'); m.fillStyle = '#eee'; m.fillRect(x0 + 5, 82, C - 10, 46);
+      g.fillStyle = 'rgba(255,225,160,0.5)'; g.fillRect(x0 + 8, 86, C - 16, 14);
+      if (rnd() < 0.5) { g.fillStyle = '#4a4f55'; g.fillRect(x0 + C / 2 - 8, 96, 16, 32); }
+      g.fillStyle = '#8a857b'; g.fillRect(x0, 60, 3, 68); g.fillRect(x0, 122, C, 6);
+    }
+    g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(0, 78, 256, 3);
+  });
+  return { res, glass, strip, old, shop };
+}
+
+// Signs that hang out over the streets: 8 upright boards (4 x 2), bright board, a border and big characters.
+export function signTexture() {
+  const CW = 64, CH = 224, c = document.createElement('canvas'); c.width = CW * 4; c.height = CH * 2;
+  const g = c.getContext('2d');
+  // can this device draw the characters? (otherwise two different ones come out as the same empty box)
+  const probe = ch => { const p = document.createElement('canvas'); p.width = p.height = 24; const q = p.getContext('2d'); q.font = '20px sans-serif'; q.textBaseline = 'top'; q.fillText(ch, 2, 2); return q.getImageData(0, 0, 24, 24).data.join(''); };
+  let cjk = false; try { cjk = probe('茶') !== probe('酒'); } catch (e) {}
+  const WORDS = ['茶餐廳', '大酒店', '海鮮', '麵家', '藥房', '珠寶', '押', '銀行', '酒樓', '電器', '粥麵', '洋服'];
+  const COL = [['#d8261c', '#fff3c4'], ['#f6c21a', '#b01818'], ['#0f8f4f', '#fdf6d0'], ['#1c5fd0', '#ffffff'], ['#f4f1ea', '#c8201a'], ['#c01b78', '#ffe9a8'], ['#e2531a', '#fff8dc'], ['#10a0a8', '#ffffff']];
+  let seed = 99; const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+  for (let k = 0; k < 8; k++) {
+    const x0 = (k % 4) * CW, y0 = Math.floor(k / 4) * CH, [bg, fg] = COL[k];
+    g.fillStyle = '#20242a'; g.fillRect(x0, y0, CW, CH);
+    g.fillStyle = bg; g.fillRect(x0 + 3, y0 + 3, CW - 6, CH - 6);
+    g.strokeStyle = fg; g.lineWidth = 2.5; g.strokeRect(x0 + 7, y0 + 7, CW - 14, CH - 14);
+    const word = WORDS[(k * 5 + 2) % WORDS.length], n = cjk ? [...word].length : 3 + (k % 2);
+    const step = (CH - 30) / n, size = Math.min(46, step - 6);
+    g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = `900 ${size}px "PingFang HK", "PingFang TC", "Noto Sans CJK TC", "Microsoft JhengHei", sans-serif`;
+    for (let i = 0; i < n; i++) {
+      const cy = y0 + 15 + step * (i + 0.5);
+      if (cjk) g.fillText([...word][i], x0 + CW / 2, cy + 2);
+      else { for (let s = 0; s < 5; s++) { const a = rnd() < 0.5; g.fillRect(x0 + CW / 2 - size / 2 + (a ? 0 : rnd() * size * 0.8), cy - size / 2 + (a ? rnd() * size * 0.9 : 0), a ? size : size * 0.16, a ? size * 0.14 : size); } }
+    }
+  }
+  const t = canvasTex(c, { repeat: false });
+  t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+  return t;
+}

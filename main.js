@@ -18,6 +18,13 @@ const sr = (a, b) => a + srand() * (b - a);
 const pick = arr => arr[Math.floor(srand() * arr.length)];
 const params = new URLSearchParams(location.search);
 const AUTO = params.has('auto');
+// which mountain: 'eden' (the alpine valley) or 'city' (the high-rise harbour town). The world is built once
+// at start-up, so changing the level reloads the page.
+const LEVEL_KEY = 'wingsuit-level';
+let LEVEL = params.get('level');
+if (!LEVEL) { try { LEVEL = localStorage.getItem(LEVEL_KEY); } catch (e) {} }
+LEVEL = LEVEL === 'city' ? 'city' : 'eden';
+const CITY = LEVEL === 'city';
 
 
 // ---------------- renderer ----------------
@@ -33,8 +40,9 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
 
 const scene = new THREE.Scene();
-const FOG = new THREE.Color('#bcd6ea');
-scene.fog = new THREE.FogExp2(FOG, 0.00019);
+// the harbour town lies in a warm, humid haze
+const FOG = new THREE.Color(CITY ? '#c6d6de' : '#bcd6ea');
+scene.fog = new THREE.FogExp2(FOG, CITY ? 0.00023 : 0.00019);
 scene.background = FOG;
 const camera = new THREE.PerspectiveCamera(70, 1, 0.3, 14000);
 scene.add(camera);
@@ -49,8 +57,8 @@ function resize() {
 window.addEventListener('resize', resize);
 resize();
 
-scene.add(new THREE.HemisphereLight('#a9cdf5', '#5d6b3c', 1.15));
-const sun = new THREE.DirectionalLight('#ffe6c2', 3.4);
+scene.add(new THREE.HemisphereLight(CITY ? '#b4d0ee' : '#a9cdf5', CITY ? '#6a6f58' : '#5d6b3c', 1.15));
+const sun = new THREE.DirectionalLight(CITY ? '#ffe2b8' : '#ffe6c2', 3.4);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
 Object.assign(sun.shadow.camera, { left: -75, right: 75, top: 75, bottom: -75, near: 1, far: 1100 });
@@ -63,7 +71,7 @@ const SUN_OFF = new THREE.Vector3(-260, 330, -200);
   const sky = new THREE.Mesh(new THREE.SphereGeometry(9000, 32, 16), new THREE.ShaderMaterial({
     side: THREE.BackSide, depthWrite: false, fog: false,
     uniforms: {
-      uTop: { value: new THREE.Color('#2f6fc9') }, uHor: { value: new THREE.Color('#bcd6ea') }, uSun: { value: SUN_OFF.clone().normalize() },
+      uTop: { value: new THREE.Color(CITY ? '#3a78c8' : '#2f6fc9') }, uHor: { value: FOG.clone() }, uSun: { value: SUN_OFF.clone().normalize() },
       uSunCol: { value: new THREE.Color('#fff2d8') }, uTime: { value: 0 },
     },
     vertexShader: `varying vec3 vDir; void main() { vDir = normalize(position); vec4 p = modelViewMatrix * vec4(position, 1.0); gl_Position = projectionMatrix * p; gl_Position.z = gl_Position.w; }`,
@@ -99,7 +107,7 @@ const SUN_OFF = new THREE.Vector3(-260, 330, -200);
 
 
 // ---------------- the world ----------------
-const W = buildWorld({ scene, renderer, sunDir: SUN_OFF.clone().normalize() });
+const W = buildWorld({ scene, renderer, sunDir: SUN_OFF.clone().normalize(), level: LEVEL, fog: FOG });
 const { groundH, groundOrWater, isWater, inSea, slopeAt, forNearObs, boxes, gates, wires, fences, traffic, falls, TX, TZ, SEA_Y } = W;
 const PLAIN_Z = W.ZS;
 // adaptive quality: if the frame rate drops during the flight, step down resolution and detail
@@ -277,6 +285,7 @@ const P = {
 };
 const BEST = { free: 0, rings: 0, race: 0 };
 const BEST_KEY = { free: 'wingsuit-best', rings: 'wingsuit-best-rings', race: 'wingsuit-best-race' };
+if (CITY) for (const k in BEST_KEY) BEST_KEY[k] += '-city';
 try { for (const k in BEST) BEST[k] = +localStorage.getItem(BEST_KEY[k]) || 0; } catch (e) {}
 const showBest = () => {
   const parts = [];
@@ -286,6 +295,20 @@ const showBest = () => {
   $('best').textContent = parts.length ? 'Rekord: ' + parts.join(' · ') : '';
 };
 showBest();
+// level name and the button that changes to the other mountain
+$('lvlName').textContent = CITY ? 'PEAK CITY' : 'EDEN VALLEY';
+$('lvlBtn').innerHTML = CITY ? '🏔️ Level wechseln: <b>Eden Valley</b>' : '🌆 Level wechseln: <b>Peak City</b>';
+if (CITY) {
+  $('tipLine').innerHTML = '🏙️ Durch die Schlucht unter den Brücken durch, dann zwischen den Hochhäusern hindurch – knapp an Türmen, Kran &amp; Autos vorbei = Bonus';
+  $('tipLand').innerHTML = '🪂 Am Ende: Flare &amp; Schirm auf den Fussballplatz in der Rennbahn – oder flach und langsam auf Wiese/Strasse aufsetzen = Bauchlandung!';
+}
+$('lvlBtn').addEventListener('click', () => {
+  const next = CITY ? 'eden' : 'city';
+  try { localStorage.setItem(LEVEL_KEY, next); } catch (e) {}
+  $('lvlBtn').textContent = 'Lade …'; $('lvlBtn').disabled = true;
+  const u = new URL(location.href); u.searchParams.set('level', next);
+  setTimeout(() => location.replace(u), 60);
+});
 
 const hud = $('hud'), toastEl = $('toast'), hintEl = $('hint'), chuteBtn = $('chute'), vign = $('vignette');
 function toast(text) { toastEl.textContent = text; toastEl.classList.remove('pop'); void toastEl.offsetWidth; toastEl.classList.add('pop'); }
@@ -430,8 +453,9 @@ function showEnd(landed) {
   showBest();
 }
 
-const BOX_BONUS = new Set(['Felsvorsprung', 'Felsbogen', 'Felsdach', 'Klemmblock', 'Kranausleger']);
-const KNAPP_BONUS = { Felsvorsprung: 150, Felsbogen: 200, Felsdach: 200, Klemmblock: 200, Felswand: 12, Kran: 300, Kranausleger: 300, Rohbau: 150, Garage: 80, Brückenpfeiler: 150, Brücke: 150, Auto: 120, Laterne: 60, Felsblock: 100, Felsturm: 150, Kirchturm: 250, Burgturm: 200, Strommast: 150, Windrad: 150, Mast: 70, Kirche: 120, Haus: 90, Scheune: 90, Heustadel: 80, Hütte: 80, Silo: 90, Burg: 120, Baum: 25, Felsen: 30 };
+const BOX_BONUS = new Set(['Felsvorsprung', 'Felsbogen', 'Felsdach', 'Klemmblock', 'Kranausleger', 'Hochhaus', 'Altbau', 'Tribüne', 'Riesenrad', 'Hafenkran', 'Container', 'Fähranleger', 'Lagerhalle']);
+const TOWN_WALL = new Set(['Hochhaus', 'Altbau', 'Tribüne']);
+const KNAPP_BONUS = { Hochhaus: 70, Altbau: 60, Tribüne: 150, Riesenrad: 300, Hafenkran: 250, Container: 60, Fähranleger: 80, Lagerhalle: 80, Flutlicht: 150, Antenne: 200, Uhrturm: 100, Felsvorsprung: 150, Felsbogen: 200, Felsdach: 200, Klemmblock: 200, Felswand: 12, Kran: 300, Kranausleger: 300, Rohbau: 150, Garage: 80, Brückenpfeiler: 150, Brücke: 150, Auto: 120, Laterne: 60, Felsblock: 100, Felsturm: 150, Kirchturm: 250, Burgturm: 200, Strommast: 150, Windrad: 150, Mast: 70, Kirche: 120, Haus: 90, Scheune: 90, Heustadel: 80, Hütte: 80, Silo: 90, Burg: 120, Baum: 25, Felsen: 30 };
 let toastCool = 0;
 function bonus(points, label, big = true) {
   if (big) EVENTS.push({ t: P.flightT, label, pts: points });
@@ -529,7 +553,7 @@ function autopilot() {
         const allowed = P.pos.y - d * 0.33 + 25;
         blocked = Math.max(blocked, groundH(gx, gz) - allowed);
         const py = P.pos.y - d * 0.4;
-        for (const b of boxes) {
+        for (const b of W.boxesNear(gx, gz)) {
           if (Math.abs(gx - b.x) > b.hx + b.hz + 8 || Math.abs(gz - b.z) > b.hx + b.hz + 8) continue;
           const [lx, lz] = toLocal(b, gx, gz);
           if (Math.abs(lx) < b.hx + 4 && Math.abs(lz) < b.hz + 4 && Math.abs(py - b.y) < b.hy + 6) blocked = Math.max(blocked, 30);
@@ -666,10 +690,10 @@ function step(dt) {
   }
 
   // landmark boxes (bridge, rock arch) and fly-through gates
-  let hitBox = null;
-  for (const b of boxes) {
-    if (Math.abs(P.pos.x - b.x) > 150 || Math.abs(P.pos.z - b.z) > 150) continue;
+  let hitBox = null, wallD = 1e9;       // wallD: distance to the nearest building (the town's walls count like ground for proximity)
+  for (const b of W.boxesNear(P.pos.x, P.pos.z)) {
     const [lx, lz] = toLocal(b, P.pos.x, P.pos.z);
+    if (TOWN_WALL.has(b.kind)) wallD = Math.min(wallD, Math.hypot(Math.max(Math.abs(lx) - b.hx, 0), Math.max(Math.abs(lz) - b.hz, 0), Math.max(Math.abs(P.pos.y - b.y) - b.hy, 0)));
     if (Math.abs(lx) < b.hx + 0.8 && Math.abs(lz) < b.hz + 0.8 && Math.abs(P.pos.y - b.y) < b.hy + 0.8) hitBox = b;
     else if (state === 'fly' && BOX_BONUS.has(b.kind) && !P.nearIds.has(b.id) && Math.abs(lx) < b.hx + 6 && Math.abs(lz) < b.hz + 6 && Math.abs(P.pos.y - b.y) < b.hy + 6) { P.nearIds.add(b.id); bonus(KNAPP_BONUS[b.kind], `KNAPP! ${b.kind}`); }
   }
@@ -750,10 +774,11 @@ function step(dt) {
     if (hitBox) return crash(hitBox.kind);
     if (hitLine) return crash(hitLine);
     // proximity score: the lower and faster, the more; staying low raises the multiplier (up to x5)
-    if (agl < 40) {
-      const k = (40 - agl) / 40;
+    const near = Math.min(agl, wallD);
+    if (near < 40) {
+      const k = (40 - near) / 40;
       P.proxScore += dt * k * k * 260 * (P.V / 55) * P.mult;
-      if (agl < 22) {
+      if (near < 22) {
         P.lowT += dt;
         const m = Math.min(5, 1 + Math.floor(P.lowT / 3));
         if (m > P.mult) { P.mult = m; toast(`MULTI x${m}!`); sfx.ding(); }
@@ -1045,6 +1070,7 @@ function beginClip() {
     for (const p of path) for (let s2 = 1; s2 < 20; s2++) {
       const t = s2 / 20, x = lerp(cx, p.x, t), z = lerp(cz, p.z, t), y = lerp(cy, p.y, t);
       if (groundOrWater(x, z) + 1.5 > y) return false;
+      if (CITY) for (const b of W.boxesNear(x, z)) { const [lx, lz] = toLocal(b, x, z); if (Math.abs(lx) < b.hx + 1 && Math.abs(lz) < b.hz + 1 && Math.abs(y - b.y) < b.hy + 1) return false; }
     }
     return true;
   };

@@ -53,7 +53,7 @@ export function buildLines(W) {
   // ---------------- high-voltage line ----------------
   const PH = 38;
   const pylons = [];
-  {
+  if (!W.CITY) {
     const a = { x: W.X0 + 40, z: 1285 }, b = { x: W.X1 - 40, z: 1470 };
     const n = 12;
     for (let k = 0; k <= n; k++) {

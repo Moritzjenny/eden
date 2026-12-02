@@ -124,21 +124,22 @@
 <div id="stick"><div class="base"></div><div class="knob"></div></div>
 
 <div id="menu" class="screen">
-  <h1 class="t">WINGSUIT<small>EDEN VALLEY</small></h1>
+  <h1 class="t">WINGSUIT<small id="lvlName">EDEN VALLEY</small></h1>
   <div class="info">
     ☝️ Ein Finger, irgendwo ziehen:<br>
     ↔️ links / rechts = Kurve<br>
     ⬇️ nach unten = hochziehen &nbsp;·&nbsp; ⬆️ nach oben = abtauchen<br>
-    🔥 Tief fliegen = Proximity-Punkte, länger tief = höherer Multiplikator (bis x5)<br>🌉 Durch die Schlucht unter den Brücken durch, unter dem Kran &amp; den Leitungen durch, knapp an Masten, Häusern &amp; Autos vorbei = Bonus<br>
+    🔥 Tief fliegen = Proximity-Punkte, länger tief = höherer Multiplikator (bis x5)<br><span id="tipLine">🌉 Durch die Schlucht unter den Brücken durch, unter dem Kran &amp; den Leitungen durch, knapp an Masten, Häusern &amp; Autos vorbei = Bonus</span><br>
     ⭕ Parcours: leuchtende Ringe der Reihe nach durchfliegen – Mitte = Bonus, Serie = Multiplikator<br>
     🏁 Rennen: Rot, Blau &amp; Grün springen mit dir – wer zuerst im Kreis auf dem Fussballplatz landet, gewinnt (daneben: 1 s Strafe pro 5 m)<br>
-    🪂 Am Ende: Flare &amp; Schirm auf den Fussballplatz in der Stadt – oder flach und langsam auf Wiese/Strasse aufsetzen = Bauchlandung!
+    <span id="tipLand">🪂 Am Ende: Flare &amp; Schirm auf den Fussballplatz in der Stadt – oder flach und langsam auf Wiese/Strasse aufsetzen = Bauchlandung!</span>
   </div>
   <div class="modes">
     <button class="btn" id="go">Freeflight<small>Frei fliegen, Proximity &amp; Bonus</small></button>
     <button class="btn alt" id="goRings">Parcours<small>Ringe durchfliegen</small></button>
     <button class="btn race" id="goRace">Rennen<small>Gegen 3 Bots ins Ziel</small></button>
   </div>
+  <button class="btn ghost" id="lvlBtn" style="font-size:15px;padding:10px 22px">🌆 Level wechseln</button>
   <div class="t" style="font-size:11px;opacity:.6">Version __VERSION__</div>
   <div class="t" id="best" style="font-size:14px;opacity:.9"></div>
 </div>

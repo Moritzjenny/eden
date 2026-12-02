@@ -87,6 +87,7 @@ export function buildForest(W) {
     const f = W.forestDens(px, pz);
     let p = smooth(0.28, 0.55, f) * 0.9 + 0.012;          // forests + the odd lone tree
     if (pz < 120) p *= 0.15;
+    if (W.CITY && pz > W.ZS + 10) { if (W.noTree(px, pz)) continue; p = Math.max(p, 0.085); }   // trees in the yards between the buildings
     if (rr() > p) continue;
     if (Math.hypot(px, pz) < 120 || pz > W.coastZ(px) - 30) continue;
     if (W.roadDist(px, pz) < 9.5) continue;
@@ -94,14 +95,16 @@ export function buildForest(W) {
     if (pz > W.RZ0 && rd < 13) continue;
     { const cn = W.cutNear(px, pz); if (cn && cn.d < cn.s.fw + 7) continue; }
     if (Math.abs(px - W.TX) < 64 && Math.abs(pz - W.TZ) < 48) continue;
+    if (W.PARK && Math.hypot((px - W.PARK.x) / (W.PARK.rx + 5), (pz - W.PARK.z) / (W.PARK.rz + 5)) < 1) continue;
     const sl = W.slopeAt(px, pz);
     const deep = W.cutDepth(px, pz);
     if (deep > 6 && rr() < 0.55) continue;
-    if (sl > (deep > 3 || (pz > W.RZ0 && rd < 90) ? 1.7 : 1.05) || W.isWater(px, pz)) continue;
+    if (sl > (deep > 3 || (pz > W.RZ0 && rd < 90) ? 1.7 : W.CITY ? 1.6 : 1.05) || W.isWater(px, pz)) continue;
     if (nearBuilding(px, pz)) continue;
     const y = W.groundH(px, pz);
     const low = pz > W.ZS - 200;
-    const type = low ? (rr() < 0.75 ? 2 : 0) : (rr() < 0.14 ? 2 : rr() < 0.45 ? 1 : 0);
+    // (city: broadleaf woods, a few conifers)
+    const type = W.CITY ? (rr() < 0.86 ? 2 : rr() < 0.5 ? 1 : 0) : low ? (rr() < 0.75 ? 2 : 0) : (rr() < 0.14 ? 2 : rr() < 0.45 ? 1 : 0);
     const s = (0.85 + rr() * 0.7) * (pz < 400 ? 0.8 : 1);
     trees.push({ x: px, y, z: pz, s, type, r: rr() * Math.PI * 2 });
   }

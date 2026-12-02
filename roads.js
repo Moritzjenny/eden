@@ -34,8 +34,11 @@ function plan(W) {
     }
   }
   // down to the terrace, then main street across the town to the map edge
-  const last = pts[pts.length - 1], x6 = last.x, zMain = 2110;
-  const ctrl = [pts[pts.length - 3], last, { x: x6 + 30, z: 1900 }, { x: x6 - 5, z: 1990 }, { x: x6 - 80, z: 2072 }, { x: x6 - 190, z: zMain }];
+  const CITY = W.CITY;
+  const last = pts[pts.length - 1], x6 = last.x, zMain = CITY ? 2030 : 2110;
+  const ctrl = CITY
+    ? [pts[pts.length - 3], last, { x: x6 + 26, z: 1890 }, { x: x6 - 5, z: 1950 }, { x: x6 - 80, z: 2004 }, { x: x6 - 190, z: zMain }]
+    : [pts[pts.length - 3], last, { x: x6 + 30, z: 1900 }, { x: x6 - 5, z: 1990 }, { x: x6 - 80, z: 2072 }, { x: x6 - 190, z: zMain }];
   for (let x = x6 - 260; x > X0 + 2; x -= 60) ctrl.push({ x, z: zMain + 10 * Math.sin(x / 170) });
   ctrl.push({ x: X0 + 2, z: zMain + 10 * Math.sin((X0 + 2) / 170) });
   const curve = new THREE.CatmullRomCurve3(ctrl.map(p => new THREE.Vector3(p.x, 0, p.z)), false, 'centripetal');
@@ -46,12 +49,28 @@ function plan(W) {
   const mT = meander(2180);
   const streets = [];
   const street = (a, b, wig = 0) => { const n = Math.ceil(Math.hypot(b[0] - a[0], b[1] - a[1]) / 6), s = []; for (let k = 0; k <= n; k++) { const t = k / n; s.push({ x: lerp(a[0], b[0], t), z: lerp(a[1], b[1], t) + wig * Math.sin(t * Math.PI) }); } streets.push(s); };
-  const z2 = 2250;
-  street([mT - 600, z2], [mT + 520, z2], 6);
-  for (const cx of [mT - 430, mT - 70, mT + 290]) street([cx, zMain + 10 * Math.sin(cx / 170)], [cx + 8, z2]);
-  street([mT + 120, z2], [mT + 160, 2330]);    // down to the cliff-top viewpoint
-  W.TX = mT - 255; W.TZ = 2180; W.PITCH_ROT = Math.PI / 2;
-  W.town = { x0: mT - 650, x1: mT + 600, zMain, z2, mT };
+  const z2 = CITY ? 2415 : 2250;
+  if (CITY) {
+    // the landing ground lies straight ahead of the ravine mouth: a racecourse with the pitch in its middle,
+    // avenues along the hill and the waterfront, cross streets down to the harbour
+    const ex = W.ravineX(W.RZ1), sl = (ex - W.ravineX(W.RZ1 - 60)) / 60;
+    W.TZ = 2250; W.TX = Math.round(ex + sl * (W.TZ - W.RZ1) * 0.8); W.PITCH_ROT = Math.PI / 2;
+    const PK = W.PARK = { x: W.TX, z: W.TZ, rx: 172, rz: 106 };
+    const xa = X0 + 70, xb = X1 - 70, side = PK.rx + 36, zm = W.TZ;
+    const av = x => zMain + 10 * Math.sin(x / 170);
+    street([x6 - 186, av(x6 - 186)], [xb, zMain + 4]);                 // the upper avenue goes on to the east
+    street([xa, z2], [xb, z2], 5);                                     // waterfront avenue
+    street([xa, zm], [PK.x - side, zm], -4); street([PK.x + side, zm], [xb, zm], 4);
+    for (let cx = PK.x - side; cx > xa + 50; cx -= 188) street([cx, cx < x6 - 186 ? av(cx) : zMain + 4], [cx - 4, z2 + 5 * Math.sin((cx - xa) / (xb - xa) * Math.PI)]);
+    for (let cx = PK.x + side; cx < xb - 50; cx += 188) street([cx, cx < x6 - 186 ? av(cx) : zMain + 4], [cx + 4, z2 + 5 * Math.sin((cx - xa) / (xb - xa) * Math.PI)]);
+    W.town = { x0: xa - 10, x1: xb + 10, zMain, z2, mT };
+  } else {
+    street([mT - 600, z2], [mT + 520, z2], 6);
+    for (const cx of [mT - 430, mT - 70, mT + 290]) street([cx, zMain + 10 * Math.sin(cx / 170)], [cx + 8, z2]);
+    street([mT + 120, z2], [mT + 160, 2330]);    // down to the cliff-top viewpoint
+    W.TX = mT - 255; W.TZ = 2180; W.PITCH_ROT = Math.PI / 2;
+    W.town = { x0: mT - 650, x1: mT + 600, zMain, z2, mT };
+  }
 
   // ---------- levels: smoothed terrain (without the ravine) along the line ----------
   const level = (P, win, it) => {
@@ -122,9 +141,10 @@ function plan(W) {
     W.PITCH_Y = py;
     for (let iz = 0; iz <= NZ; iz++) for (let ix = 0; ix <= NX; ix++) {
       const x = X0 + ix * CS, z = Z0 + iz * CS, dx = x - TX, dz = z - TZ;
-      if (Math.abs(dx) > 120 || Math.abs(dz) > 120) continue;
+      if (Math.abs(dx) > (W.PARK ? 260 : 120) || Math.abs(dz) > (W.PARK ? 200 : 120)) continue;
       const u = dx * c - dz * s, v = dx * s + dz * c;   // u: across (34), v: along (51)
-      const d = Math.max(Math.abs(u) - 40, Math.abs(v) - 58, 0);
+      const PK = W.PARK;                                 // city: the whole racecourse is level
+      const d = PK ? Math.max(0, (Math.hypot(dx / (PK.rx + 8), dz / (PK.rz + 8)) - 1) * (PK.rz + 8)) : Math.max(Math.abs(u) - 40, Math.abs(v) - 58, 0);
       const k = iz * N1 + ix;
       if (d <= 0) HF[k] = py; else HF[k] = clamp(HF[k], py - d * 0.6, py + d * 0.8);
     }

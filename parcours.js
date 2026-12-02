@@ -44,7 +44,7 @@ export function buildParcours(W) {
     }
     let ok = true;
     W.forNearObs(x, z, o => { if (Math.hypot(o.x - x, o.z - z) < o.r + r + 2 && o.top > y - r) { ok = false; clearRing.why = o.kind; } });
-    for (const b of W.boxes) {
+    for (const b of W.boxesNear(x, z)) {
       if (Math.abs(b.x - x) > b.hx + b.hz + r + 4 || Math.abs(b.z - z) > b.hx + b.hz + r + 4) continue;
       const dx = x - b.x, dz = z - b.z, lx = dx * b.c - dz * b.s, lz = dx * b.s + dz * b.c;
       if (Math.abs(lx) < b.hx + r && Math.abs(lz) < b.hz + 2 && Math.abs(y - b.y) < b.hy + r) { ok = false; clearRing.why = b.kind; }
