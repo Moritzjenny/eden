@@ -167,3 +167,31 @@ export function createFlier(scene, opts = {}) {
   pose(0, 0, 0, 0, true, 0);
   return { rig, pivot, model, head, pose };
 }
+
+// ram-air canopy: a curved row of cells in the given colours, lines down to the pilot
+export function createCanopy(cols) {
+  const canopy = new THREE.Group();
+  const cells = cols.length, span = 9, R = 9;
+  const mats = {};
+  for (let i = 0; i < cells; i++) {
+    const t = (i + 0.5) / cells - 0.5;
+    const a = t * span / R;
+    const mat = mats[cols[i]] || (mats[cols[i]] = new THREE.MeshLambertMaterial({ color: cols[i], flatShading: true }));
+    const m = new THREE.Mesh(new THREE.BoxGeometry(span / cells + 0.02, 0.6, 3.4), mat);
+    m.position.set(Math.sin(a) * R, Math.cos(a) * R - R, 0);
+    m.rotation.z = -a;
+    m.castShadow = true;
+    canopy.add(m);
+  }
+  const lineGeo = new THREE.BufferGeometry();
+  const lp = [];
+  for (let i = 0; i <= cells; i++) {
+    const t = i / cells - 0.5, a = t * span / R;
+    for (const zz of [-1.4, 1.4]) lp.push(Math.sin(a) * R, Math.cos(a) * R - R - 0.3, zz, 0, -5.6, 0);
+  }
+  lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
+  canopy.add(new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ color: '#333333' })));
+  canopy.position.y = 9.5;
+  canopy.visible = false;
+  return canopy;
+}

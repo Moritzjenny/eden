@@ -149,7 +149,7 @@ export function buildParcours(W) {
       // bank for the curvature of the course (the game turns ~2.2x a coordinated turn)
       const dh = wrapA(head(d + 15) - head(d - 15));
       const bank = Math.min(0.9, Math.atan(st.V * st.V * Math.abs(dh) / 30 / (2.2 * 9.81)));
-      if (o.rec) out.push({ t: it * dt, x: q.x, y, z: q.z, h: head(d), g: st.gam, b: dh > 0 ? -bank : bank, s: d });
+      if (o.rec) out.push({ t: it * dt, x: q.x, y, z: q.z, h: head(d), g: st.gam, b: dh > 0 ? -bank : bank, s: d, V: st.V, cl: st.cl, m: 0 });
       aeroStep(st, pitch, bank, dt);
       d += st.V * Math.cos(st.gam) * dt; y += st.V * Math.sin(st.gam) * dt;
       if (!finishT && d >= sF) finishT = (it + 1) * dt;

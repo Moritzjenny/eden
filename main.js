@@ -1,11 +1,11 @@
 import * as THREE from './vendor/three.module.min.js';
 import { createPost } from './post.js';
-import { createFlier } from './flier.js';
+import { createFlier, createCanopy } from './flier.js';
 import { clamp, lerp, smooth, wrapAngle } from './util.js';
 import { aeroStep, G } from './aero.js';
 import { buildWorld, START_Y } from './world.js';
-import { buildParcours, coursePitch } from './parcours.js';
-import { buildRace } from './race.js';
+import { buildParcours, coursePitch, pitchFor } from './parcours.js';
+import { buildRace, remainingDist, reachLeft, TARGET_R } from './race.js';
 
 // ============================================================
 //  Wingsuit Eden – jump, fly the valley, flare, pull, land.
@@ -129,7 +129,7 @@ const PC = buildParcours(W);
 const RACE = buildRace(W, PC, scene);
 let MODE = 'free';
 // race state: player's progress along the course, finish, place
-const RS = { j: 0, s: 0, finishT: 0, place: 4, shown: 4, dnf: false, sd: 0 };
+const RS = { finishT: 0, time: 0, pen: 0, miss: 0, place: 4, shown: 4, dnf: false, landedSeen: 0 };
 let raceT = 0;
 
 // ---------------- the flier ----------------
@@ -139,31 +139,8 @@ const { rig, pivot, model } = flier;
 const poseFlier = (sweep, legSpread, turn, flutter, standing) => flier.pose(sweep, legSpread, turn, flutter, standing, time);
 
 // canopy
-const canopy = new THREE.Group();
+const canopy = createCanopy(['#ff5a1f', '#ffd23a', '#ff5a1f', '#2f6fdf', '#ff5a1f', '#ffd23a', '#ff5a1f']);
 rig.add(canopy);
-{
-  const cols = ['#ff5a1f', '#ffd23a', '#ff5a1f', '#2f6fdf', '#ff5a1f', '#ffd23a', '#ff5a1f'];
-  const cells = cols.length, span = 9, R = 9;
-  for (let i = 0; i < cells; i++) {
-    const t = (i + 0.5) / cells - 0.5;
-    const a = t * span / R;
-    const m = new THREE.Mesh(new THREE.BoxGeometry(span / cells + 0.02, 0.6, 3.4), new THREE.MeshLambertMaterial({ color: cols[i], flatShading: true }));
-    m.position.set(Math.sin(a) * R, Math.cos(a) * R - R, 0);
-    m.rotation.z = -a;
-    m.castShadow = true;
-    canopy.add(m);
-  }
-  const lineGeo = new THREE.BufferGeometry();
-  const lp = [];
-  for (let i = 0; i <= cells; i++) {
-    const t = i / cells - 0.5, a = t * span / R;
-    for (const zz of [-1.4, 1.4]) lp.push(Math.sin(a) * R, Math.cos(a) * R - R - 0.3, zz, 0, -5.6, 0);
-  }
-  lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
-  canopy.add(new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ color: '#333333' })));
-  canopy.position.y = 9.5;
-  canopy.visible = false;
-}
 
 // ---------------- particles ----------------
 const MAXP = 400;
@@ -315,11 +292,11 @@ function toast(text) { toastEl.textContent = text; toastEl.classList.remove('pop
 function hint(text) { if (text) { hintEl.textContent = text; hintEl.classList.add('on'); } else hintEl.classList.remove('on'); }
 
 function resetPlayer() {
-  Object.assign(P, { armed: false, stall: false, cl: 0.5, gam: 0, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
+  Object.assign(P, { armed: false, apFlare: false, stall: false, cl: 0.5, gam: 0, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
     score: 0, prox: 0, proxScore: 0, mult: 1, highT: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '', pin: 0, slideBonus: 0 });
   P.nearIds = new Set();
   P.pos.set(0, START_Y, -1.2); P.vel.set(0, 0, 0);
-  canopy.visible = false; canopy.scale.setScalar(1);
+  canopy.visible = false; canopy.scale.setScalar(1); canopy.position.set(0, 9.5, 0);
   pivot.rotation.set(-Math.PI / 2, 0, 0);    // standing
   model.position.set(0, 0, 0);
   pivot.position.set(0, 2.6, 0);
@@ -330,9 +307,9 @@ resetPlayer();
 function jump(mode) {
   if (mode === 'free' || mode === 'rings' || mode === 'race') MODE = mode;
   initAudio();
-  PC.reset(); PC.group.visible = MODE !== 'free';
-  Object.assign(RS, { j: 0, s: 0, finishT: 0, place: 1, shown: 1, dnf: false, sd: 0 }); raceT = 0;
-  for (const b of RACE.bots) b.ahead = false;
+  PC.reset(); PC.group.visible = MODE === 'rings';
+  Object.assign(RS, { finishT: 0, time: 0, pen: 0, miss: 0, place: 1, shown: 1, dnf: false, landedSeen: 0 }); raceT = 0;
+  for (const b of RACE.bots) { b.ahead = false; b.wasAhead = false; }
   RACE.setVisible(MODE === 'race');
   for (const gt of gates) gt.done = false;
   resetPlayer();
@@ -383,7 +360,7 @@ function crash(cause) {
 function land(quality, onObstacle, slide = false) {
   state = 'landed'; stateT = 0;
   sfx.land();
-  if (slide) { toast('BAUCHLANDUNG GESCHAFFT! 🤘'); sfx.win(); setTimeout(() => showEnd(true), 2400); return; }
+  if (slide) { toast('BAUCHLANDUNG GESCHAFFT! 🤘'); sfx.win(); raceFinish(); setTimeout(() => showEnd(true), 2400); return; }
   const dist = Math.hypot(P.pos.x - TX, P.pos.z - TZ);
   P.target = Math.round(Math.max(0, 1000 - dist * 12));
   P.land = quality === 2 ? 300 : quality === 1 ? 100 : 0;
@@ -393,6 +370,7 @@ function land(quality, onObstacle, slide = false) {
   else if (quality === 0) toast('Autsch, harte Landung!');
   else toast('Gelandet!');
   for (let i = 0; i < 24; i++) spawn(P.pos.x, P.pos.y + 0.3, P.pos.z, sr(-4, 4), sr(1, 4), sr(-4, 4), sr(0.6, 1.2), sr(0.2, 0.5), '#b9a77a', -6);
+  raceFinish();
   setTimeout(() => showEnd(true), 2400);
 }
 
@@ -407,10 +385,11 @@ function totalScore() {
 // race results: everyone who reached the finish by time, then the rest
 function raceRows(row) {
   const L = RACE.bots.map(b => ({ n: b.name, c: b.tint, t: b.finishT }));
-  L.push({ n: 'Du', c: '#fff', t: RS.finishT || Infinity, me: true });
+  L.push({ n: 'Du', c: '#fff', t: RS.finishT ? RS.time : Infinity, me: true });
   L.sort((a, b) => a.t - b.t);
   const out = [row(RS.finishT ? `Rennen: Platz ${RS.place}` : 'Rennen', RS.finishT ? '+' + raceBonus() : 'nicht im Ziel')];
-  L.forEach((e, i) => out.push(`<div class="row"${e.me ? ' style="font-weight:900"' : ''}><span><span style="color:${e.c}">●</span> ${i + 1}. ${e.n}</span><span>${isFinite(e.t) ? e.t.toFixed(1) + ' s' : '–'}</span></div>`));
+  L.forEach((e, i) => out.push(`<div class="row"${e.me ? ' style="font-weight:900"' : ''}><span><span style="color:${e.c}">●</span> ${i + 1}. ${e.n}</span><span>${isFinite(e.t) ? e.t.toFixed(1) + ' s' : '–'}${e.me && RS.pen ? ` <small style="opacity:.75">(+${RS.pen.toFixed(1)} Strafe)</small>` : ''}</span></div>`));
+  if (RS.dnf) out.push(row('Landeplatz verfehlt', Math.round(RS.miss) + ' m'));
   return out;
 }
 
@@ -470,39 +449,40 @@ function segCross(ax, az, bx, bz, cx, cz, dx, dz) {
 }
 
 // ---------------- race ----------------
-function raceStep(px, py, pz) {
-  // progress: nearest point of the course line
-  const ln = PC.line;
-  let j = RS.j, bd = Infinity;
-  for (let k = Math.max(0, j - 8); k < Math.min(ln.length, j + 60); k++) { const q = ln[k], dd = (q.x - P.pos.x) ** 2 + (q.z - P.pos.z) ** 2; if (dd < bd) { bd = dd; j = k; } }
-  RS.j = j;
-  { const q = ln[Math.min(ln.length - 1, j + 1)], p = ln[Math.max(0, Math.min(j, ln.length - 2))], L = Math.hypot(q.x - p.x, q.z - p.z) || 1;
-    RS.s = p.s + ((P.pos.x - p.x) * (q.x - p.x) + (P.pos.z - p.z) * (q.z - p.z)) / L; }
-  // the finish: through the plane of the last ring, close enough to it
-  const F = PC.rings[PC.rings.length - 1];
-  const s0 = (px - F.x) * F.nx + (pz - F.z) * F.nz, s1 = (P.pos.x - F.x) * F.nx + (P.pos.z - F.z) * F.nz;
-  if (!RS.finishT && !RS.dnf && s0 < 0 && s1 >= 0) {
-    const t = s0 / (s0 - s1), d = Math.hypot(lerp(px, P.pos.x, t) - F.x, lerp(py, P.pos.y, t) - F.y, lerp(pz, P.pos.z, t) - F.z);
-    if (d < F.r + 14) {
-      RS.finishT = P.flightT;
-      RS.place = 1 + RACE.bots.filter(b => b.finishT < RS.finishT).length;
-      toast(RS.place === 1 ? `SIEG! 🏆 ${RS.finishT.toFixed(1)} s` : `ZIEL! Platz ${RS.place} · ${RS.finishT.toFixed(1)} s`);
-      EVENTS.push({ t: P.flightT, label: RS.place === 1 ? 'SIEG!' : `ZIEL · PLATZ ${RS.place}`, pts: raceBonus() });
-      sfx.win(); toastCool = 2;
-    } else if (Math.hypot(P.pos.x - F.x, P.pos.z - F.z) < 120) { RS.dnf = true; toast('Ziel verpasst!'); toastCool = 1.5; }
-  }
-  if (RS.finishT) return;
-  // live place: bots further along the course (or already through the finish) are ahead
-  const prog = RACE.progress(P.flightT);
-  const ahead = (b, i) => (b.finishT && b.finishT <= P.flightT) || prog[i] > RS.s + (b.ahead ? -1.5 : 1.5);   // a little hysteresis
-  RACE.bots.forEach((b, i) => { b.ahead = ahead(b, i); });
+function raceStep() {
+  if (RS.finishT || RS.dnf) return;
+  // live place: who has less way to go (bots already on the pitch are ahead)
+  const me = remainingDist(W, P.pos.x, P.pos.y, P.pos.z, state === 'canopy');
+  const R = RACE.remaining(P.flightT);
+  RACE.bots.forEach((b, i) => { b.ahead = R[i] < 0 || R[i] < me + (b.ahead ? 1.5 : -1.5); });   // a little hysteresis
   RS.place = 1 + RACE.bots.filter(b => b.ahead).length;
-  if (RS.dnf) RS.place = 4;
+  const landedNow = RACE.bots.filter(b => P.flightT >= b.finishT);
+  if (landedNow.length > RS.landedSeen && toastCool <= 0) {
+    const b = landedNow.sort((a, c) => c.finishT - a.finishT)[0];
+    RS.landedSeen = landedNow.length;
+    toast(`${b.name} ist gelandet!`); toastCool = 1.5; RS.shown = RS.place;
+    for (const o of RACE.bots) o.wasAhead = o.ahead;
+    return;
+  }
   if (P.flightT > 4 && RS.place !== RS.shown && toastCool <= 0) {
     if (RS.place < RS.shown) { toast(`ÜBERHOLT! Platz ${RS.place}`); tone(990, 0.12, 'square', 0.07); }
-    else { const e = RACE.bots.map((b, i) => ({ b, s: prog[i] })).filter(e => e.s > RS.s + 1).sort((a, b) => a.s - b.s)[0]; toast(`${e ? e.b.name : 'Bot'} zieht vorbei – Platz ${RS.place}`); }
+    else { const b = RACE.bots.find(b => b.ahead && !b.wasAhead); toast(`${b ? b.name : 'Bot'} zieht vorbei – Platz ${RS.place}`); }
     RS.shown = RS.place; toastCool = 1.2;
+    for (const o of RACE.bots) o.wasAhead = o.ahead;
   }
+}
+// touchdown: the race time counts, landing outside the circle costs 1 s per 5 m
+function raceFinish() {
+  if (MODE !== 'race' || RS.finishT || RS.dnf) return;
+  RS.miss = Math.hypot(P.pos.x - TX, P.pos.z - TZ);
+  if (RS.miss > 150) { RS.dnf = true; RS.place = 4; toast('Landeplatz verfehlt!'); return; }
+  RS.finishT = P.flightT;
+  RS.pen = Math.max(0, RS.miss - TARGET_R) / 5;
+  RS.time = RS.finishT + RS.pen;
+  RS.place = 1 + RACE.bots.filter(b => b.finishT < RS.time).length;
+  toast(RS.place === 1 ? `SIEG! 🏆 ${RS.time.toFixed(1)} s` : `PLATZ ${RS.place} · ${RS.time.toFixed(1)} s`);
+  EVENTS.push({ t: P.flightT, label: RS.place === 1 ? 'SIEG!' : `ZIEL · PLATZ ${RS.place}`, pts: raceBonus() });
+  sfx.win(); toastCool = 2;
 }
 
 // ---------------- flight physics ----------------
@@ -512,7 +492,9 @@ function autopilot() {
   const ahead = P.pos.z > W.RZ0 - 200 && P.pos.z < W.RZ1 ? 90 : 200;
   const tz = Math.min(P.pos.z + ahead, TZ - 120), tx = tz >= TZ - 140 ? TX : W.autoPathX(tz);
   const dTarget = Math.hypot(P.pos.x - TX, P.pos.z - TZ);
-  const ring = MODE !== 'free' && state === 'fly' ? PC.rings[PC.next] : null;
+  // race: after the last bridge leave the ravine and glide straight for the pitch (like the bots)
+  const home = MODE === 'race' && P.pos.z > RACE.leaveZ;
+  const ring = MODE !== 'free' && state === 'fly' && !home ? PC.rings[PC.next] : null;
   let desired = state === 'canopy' || dTarget < 500 ? Math.atan2(TX - P.pos.x, TZ - P.pos.z) : Math.atan2(tx - P.pos.x, tz - P.pos.z);
   let cWant = 0, cGy = 0, cLa = 25;
   if (ring) {
@@ -572,8 +554,21 @@ function autopilot() {
   else if (!P.armed) pitch = aglAhead < 14 ? 0.5 : 0;   // free flight: hands off during the exit
   else pitch = Math.min(pitch, (P.V * 3.6 - 150) / 40);   // a good pilot doesn't pull when slow
   if (state === 'fly' && P.pos.z > TZ - 520 && !ring) pitch = 1;
-  if (state === 'canopy') pitch = agl < 7 ? 1 : 0;
-  return { roll: clamp(-diff * (ring ? AP_G : 2.2), -1, 1), pitch };
+  let roll = clamp(-diff * (ring ? AP_G : 2.2), -1, 1);
+  const hT = P.pos.y - groundH(TX, TZ);
+  if (home && state === 'fly') {
+    if (reachLeft(hT, dTarget) < 15 || agl < 35) P.apFlare = true;
+    pitch = P.apFlare ? 1 : pitchFor(P.V, clamp(-0.38 + (P.V - 51) * 0.03, -0.6, -0.15));
+    roll = clamp(-wrapAngle(Math.atan2(TX - P.pos.x, TZ - P.pos.z) - P.h) * 2.2, -1, 1);
+  }
+  if (state === 'canopy') {
+    pitch = agl < 5 ? 1 : 0;
+    // S-turns while too high for a straight final
+    const excess = hT - 3 - dTarget / 2.85;
+    const off = excess > 3 && dTarget > 45 && P.canopyT > 2.2 ? (Math.floor(P.canopyT / 3.2) % 2 ? 1 : -1) * Math.min(1.3, excess / 10) : 0;
+    roll = P.canopyT < 2.2 ? 0 : clamp(-wrapAngle(desired + off - P.h) * 1.6, -1, 1);
+  }
+  return { roll, pitch };
 }
 
 function flyStep(dt, inp) {
@@ -716,8 +711,8 @@ function step(dt) {
     }
   }
 
-  if (state === 'fly' && MODE === 'race') raceStep(prevX, prevY, prevZ);
-  if (state === 'fly' && MODE === 'race') PC.check(prevX, prevY, prevZ, P.pos.x, P.pos.y, P.pos.z);   // the rings show the way
+  if ((state === 'fly' || state === 'canopy') && MODE === 'race') raceStep();
+  if (state === 'fly' && MODE === 'race' && AUTO) PC.check(prevX, prevY, prevZ, P.pos.x, P.pos.y, P.pos.z);   // the (hidden) rings guide the test autopilot
   if (state === 'fly' && MODE === 'rings') {
     for (const ev of PC.check(prevX, prevY, prevZ, P.pos.x, P.pos.y, P.pos.z)) {
       if (ev.type === 'hit') {
@@ -769,10 +764,14 @@ function step(dt) {
     chuteBtn.style.display = P.flightT > 4 ? 'block' : 'none';
     const late = P.pos.z > TZ - 600;
     chuteBtn.classList.toggle('urgent', late && P.V * 3.6 < 130);
+    const reach = MODE === 'race' && P.pos.z > RACE.leaveZ - 150 ? reachLeft(P.pos.y - groundH(TX, TZ), Math.hypot(P.pos.x - TX, P.pos.z - TZ)) : Infinity;
     if (P.stall && !late) hint('⚠️ STRÖMUNGSABRISS – nicht ziehen!');
+    else if (reach < 0) hint('⚠️ Zu tief für den Kreis – sofort öffnen!');
+    else if (reach < 60) hint('⬇️ Jetzt flaren & 🪂 – sonst reicht es nicht');
+    else if (MODE === 'race' && P.pos.z > RACE.leaveZ - 150) hint('');
     else if (late && agl < 260) hint('⬇️ Jetzt hochziehen (Flare), dann 🪂');
     else hint('');
-    if (AUTO && P.V * 3.6 < 148 && P.flightT > 5 && P.pos.z > TZ - 480) deploy();
+    if (AUTO && (MODE === 'race' ? P.apFlare && P.V < 40.5 && P.gam > -0.4 : P.V * 3.6 < 148 && P.flightT > 5 && P.pos.z > TZ - 480)) deploy();
   } else if (state === 'canopy') {
     if (agl < 0.4) {
       P.pos.y = g;
@@ -908,13 +907,13 @@ function updateHud(dt) {
   const lvl = state === 'fly' ? clamp((40 - agl) / 36, 0, 1) : 0;
   H.fill.style.width = (lvl * 100).toFixed(0) + '%';
   if (state === 'fly' || state === 'canopy' || state === 'slide') totalB.textContent = totalScore().toLocaleString('de-CH');
-  const nr = MODE !== 'free' && state === 'fly' ? PC.rings[PC.next] : null;
+  const nr = MODE === 'rings' && state === 'fly' ? PC.rings[PC.next] : null;
   const dx = (nr ? nr.x : TX) - P.pos.x, dz = (nr ? nr.z : TZ) - P.pos.z;
   const bearing = wrapAngle(Math.atan2(dx, dz) - P.h);
   navI.style.transform = `rotate(${-bearing}rad)`;
   const d = Math.hypot(dx, dz);
   const ds = d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m';
-  if (MODE === 'race') navS.textContent = P.flightT < 1.5 ? `Rennen · Ziel ${ds}` : RS.finishT ? `Platz ${RS.place} · Landeplatz ${ds}` : RS.dnf ? `Ziel verpasst · ${ds}` : `Platz ${RS.place}/4 · ${nr ? (nr.label === 'Ziel' ? 'Ziel ' : '') + ds : ds}`;
+  if (MODE === 'race') navS.textContent = P.flightT < 1.5 ? `Rennen · Landekreis ${ds}` : `Platz ${RS.place}/4 · Landekreis ${ds}`;
   else if (nr) { const dy = nr.y - P.pos.y; navS.textContent = `Ring ${nr.i + 1}/${PC.rings.length} · ${ds} · ${dy > 3 ? '▲' : dy < -3 ? '▼' : '●'}`; }
   else navS.textContent = MODE === 'rings' ? `${PC.hits}/${PC.rings.length} Ringe · Landeplatz ${ds}` : ds;
   vign.style.opacity = (state === 'fly' ? clamp((10 - agl) / 9, 0, 1) * 0.6 : 0).toFixed(2);
