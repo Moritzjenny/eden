@@ -818,7 +818,8 @@ function sampleAt(t, out) {
 // stationary cameras along the line, all of them track the pilot (pan + zoom)
 const CAM_MODES = ['side', 'ahead', 'below', 'high', 'tele', 'behind'];
 const MODE_NAMES = { side: 'Streckenrand', ahead: 'Frontal', below: 'Boden-Cam', high: 'Hang-Cam', tele: 'Tele', behind: 'Hinterher' };
-const MODE_FOV = { side: 58, ahead: 50, below: 84, high: 62, tele: 30, behind: 56 };
+// vertical extent of the scene around the pilot (metres): the lens zooms so the pilot stays readable
+const MODE_FRAME = { side: 70, ahead: 60, below: 0, high: 80, tele: 55, behind: 65 };
 function buildClips(crashed) {
   if (REC.length < 40) return [];
   const t0 = REC[0].t + 6, tEnd = REC[REC.length - 1].t;
@@ -861,7 +862,47 @@ function startReplay(crashed) {
   replay.active = true; replay.i = 0;
   beginClip();
 }
-function stopReplay() { replay.active = false; replayLabel.style.display = 'none'; camera.up.set(0, 1, 0); }
+function stopReplay() { replay.active = false; replayLabel.style.display = 'none'; camera.up.set(0, 1, 0); trail.visible = false; }
+// smoke trail behind the pilot in replays (like the smoke wingsuit pilots wear for shows)
+const TRAIL_N = 70, TRAIL_AGE = 3.2;
+const trail = (() => {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(TRAIL_N * 2 * 3), 3));
+  g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(TRAIL_N * 2 * 4), 4));
+  const idx = [];
+  for (let i = 0; i < TRAIL_N - 1; i++) { const a = i * 2; idx.push(a, a + 1, a + 2, a + 2, a + 1, a + 3); }
+  g.setIndex(idx);
+  const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, depthWrite: false, side: THREE.DoubleSide }));
+  m.frustumCulled = false; m.visible = false; m.renderOrder = 3;
+  scene.add(m);
+  return m;
+})();
+const _tp = {}, _tq = {}, _tc0 = new THREE.Color('#ff4fa8'), _tc1 = new THREE.Color('#8b5cf6'), _tcol = new THREE.Color();
+function updateTrail(t, a) {
+  const pos = trail.geometry.attributes.position.array, col = trail.geometry.attributes.color.array;
+  const t0 = Math.max(REC[0].t, t - TRAIL_AGE);
+  for (let i = 0; i < TRAIL_N; i++) {
+    const u = i / (TRAIL_N - 1), tt = lerp(t, t0, u), age = t - tt;
+    sampleAt(tt, _tp); sampleAt(Math.max(t0, tt - 0.05), _tq);
+    // smoke leaves the feet: ~1.8 m behind and a bit below the pilot
+    const hx = Math.sin(_tp.h), hz = Math.cos(_tp.h);
+    const px = _tp.x - hx * 1.8, py = _tp.y - 0.3 + age * 0.6, pz = _tp.z - hz * 1.8;
+    let tx = _tp.x - _tq.x, ty = _tp.y - _tq.y, tz = _tp.z - _tq.z;
+    const vx = camera.position.x - px, vy = camera.position.y - py, vz = camera.position.z - pz;
+    let sx = ty * vz - tz * vy, sy = tz * vx - tx * vz, sz = tx * vy - ty * vx;
+    const sl = Math.hypot(sx, sy, sz) || 1, w = 0.35 + age * 1.6;
+    sx = sx / sl * w; sy = sy / sl * w; sz = sz / sl * w;
+    const k = i * 6;
+    pos[k] = px - sx; pos[k + 1] = py - sy; pos[k + 2] = pz - sz;
+    pos[k + 3] = px + sx; pos[k + 4] = py + sy; pos[k + 5] = pz + sz;
+    _tcol.copy(_tc0).lerp(_tc1, u);
+    const al = Math.pow(1 - u, 1.4) * 0.8 * (tt <= REC[0].t ? 0 : 1);
+    for (const o of [i * 8, i * 8 + 4]) { col[o] = _tcol.r; col[o + 1] = _tcol.g; col[o + 2] = _tcol.b; col[o + 3] = al; }
+  }
+  trail.geometry.attributes.position.needsUpdate = true;
+  trail.geometry.attributes.color.needsUpdate = true;
+  trail.visible = true;
+}
 function beginClip() {
   const c = replay.clips[replay.i];
   replay.t = c.start;
@@ -879,12 +920,12 @@ function beginClip() {
   const gen = () => {
     const sd = srand() < 0.5 ? -1 : 1, r = () => srand();
     switch (c.mode) {
-      case 'side': return [sd * (70 + r() * 90), -20 + r() * 80, -5 + r() * 25, false];
-      case 'ahead': return [sd * (15 + r() * 45), 140 + r() * 140, r() * 25, false];
-      case 'below': return [sd * (5 + r() * 15), 30 + r() * 50, 0, true];
-      case 'high': return [sd * (80 + r() * 100), -30 + r() * 90, 25 + r() * 45, false];
-      case 'behind': return [sd * (5 + r() * 25), -(60 + r() * 60), 10 + r() * 20, false];
-      default: return [sd * (250 + r() * 200), r() * 150, 10 + r() * 50, false];
+      case 'side': return [sd * (45 + r() * 55), -20 + r() * 60, -5 + r() * 20, false];
+      case 'ahead': return [sd * (12 + r() * 30), 90 + r() * 80, r() * 18, false];
+      case 'below': return [sd * (4 + r() * 12), 25 + r() * 35, 0, true];
+      case 'high': return [sd * (50 + r() * 60), -20 + r() * 60, 20 + r() * 25, false];
+      case 'behind': return [sd * (5 + r() * 20), -(40 + r() * 40), 8 + r() * 15, false];
+      default: return [sd * (160 + r() * 100), r() * 100, 10 + r() * 35, false];
     }
   };
   let best = null;
@@ -944,16 +985,20 @@ function replayUpdate(dt) {
   // camera operator: fixed tripod, pans after the pilot with a little lag, zooms to keep him framed
   camera.position.copy(replay.fixed);
   if (shake > 0) { camera.position.x += sr(-1, 1) * shake * 0.3; camera.position.y += sr(-1, 1) * shake * 0.3; shake = Math.max(0, shake - dt * 1.5); }
-  // wide lens, pilot in the lower part of the frame so the landscape and the horizon show
-  const fov = MODE_FOV[c.mode] || 55;
+  // zoom so the pilot stays readable, pilot a little below the centre so the landscape shows
   const dist = camera.position.distanceTo(_rl.set(a.x, a.y, a.z));
-  const lift = c.mode === 'below' ? 0 : dist * Math.tan(fov * Math.PI / 360) * 0.38;
+  const F = MODE_FRAME[c.mode];
+  const fovT = F ? clamp(2 * Math.atan(F / 2 / dist) * 180 / Math.PI, 18, 70) : 80;
+  const fov = replay.snap ? fovT : lerp(camera.fov, fovT, 1 - Math.exp(-dt * 4));
+  // the lower half of the screen holds the results / pause buttons: keep the pilot in the upper half
+  const lift = -dist * Math.tan(fov * Math.PI / 360) * 0.32;
   _rl.y += lift;
   if (!replay.look) replay.look = _rl.clone();
   replay.look.lerp(_rl, 1 - Math.exp(-dt * c.speed * 14));
   camera.up.set(0, 1, 0);
   camera.lookAt(replay.look);
   camera.fov = fov; replay.snap = false;
+  updateTrail(replay.t, a);
   camera.updateProjectionMatrix();
   camera.userData.sky.position.copy(camera.position);
   replay.blur = 0;
