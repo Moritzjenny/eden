@@ -377,10 +377,21 @@ export function createFlier(scene, opts = {}) {
   let time = 0;
   // lead: the leading edge as a polyline (along the arm / across the hips); b0 -> b1: the trailing edge.
   // t0, t1: half thickness at both ends; tip: close the surface at u = 1 (wing tip at the hand)
-  function shapeWing(w, lead, b0, b1, t0, t1, tip, infl, wave, phase) {
+  // root: optional polyline the inner edge (u = 0) follows, so the wing is sewn to the body without a gap
+  const rootOff = []; for (let j = 0; j < 16; j++) rootOff.push(new THREE.Vector3());
+  function shapeWing(w, lead, b0, b1, t0, t1, tip, infl, wave, phase, root) {
     const pos = w.g.attributes.position.array;
     const len = [0]; for (let i = 1; i < lead.length; i++) len.push(len[i - 1] + lead[i].distanceTo(lead[i - 1]));
     const L = len[len.length - 1];
+    if (root) {
+      const rl = [0]; for (let i = 1; i < root.length; i++) rl.push(rl[i - 1] + root[i].distanceTo(root[i - 1]));
+      const RL = rl[rl.length - 1];
+      for (let j = 0, s = 0; j <= w.nv; j++) {
+        const v = j / w.nv;
+        while (s < root.length - 2 && rl[s + 1] < v * RL) s++;
+        rootOff[j].lerpVectors(root[s], root[s + 1], clamp((v * RL - rl[s]) / Math.max(1e-6, rl[s + 1] - rl[s]), 0, 1)).sub(_p.lerpVectors(lead[0], b0, v));
+      }
+    }
     _e1.subVectors(lead[lead.length - 1], lead[0]); _e2.subVectors(b0, lead[0]);
     _n.crossVectors(_e1, _e2).normalize(); if (_n.y < 0) _n.negate();
     for (let i = 0; i <= w.nu; i++) {
@@ -391,9 +402,11 @@ export function createFlier(scene, opts = {}) {
       _c.subVectors(_b, _a).normalize();
       const cell = Math.abs(Math.sin(u * w.cells * Math.PI));
       const T = lerp(t0, t1, u) * (tip ? Math.sqrt(Math.max(0, 1 - Math.pow(u, 7))) : 1);
+      const pull = root ? (1 - u) * (1 - u) * (1 - u) : 0;
       for (let j = 0; j < w.NV; j++) {
         const sv = j / w.nv, top = sv <= 1, v = top ? sv : 2 - sv;
         _p.lerpVectors(_a, _b, v);
+        if (pull > 0) _p.addScaledVector(rootOff[j <= w.nv ? j : 2 * w.nv - j], pull);
         const h = infl * (T * (1 - v) * (1 + 2.2 * v) * (0.74 + 0.26 * cell) + 0.014 * cell * Math.pow(Math.sin(Math.PI * v), 0.7)) + 0.003 * (1 - v) * (1 - v);
         const camber = 0.02 * infl * Math.sin(Math.PI * v);
         const fl = wave * Math.sin(time * 34 + phase + u * 6 + v * 3) * v * (0.4 + u);
@@ -413,6 +426,7 @@ export function createFlier(scene, opts = {}) {
   }
   const toModel = (node, v) => { for (let n = node; n !== model; n = n.parent) v.applyMatrix4(n.matrix); return v; };
   const lead = [V(), V(), V()], legLead = [V(), V()], _k = V(), _wt = V(), _b0 = V(), _b1 = V();
+  const root = [lead[0], V(), V(), V(), V(), V(), _k];
   function wings(infl, flutter) {
     for (const a of arms) { a.sh.updateMatrix(); a.el.updateMatrix(); }
     for (const l of legs) { l.hip.updateMatrix(); l.knee.updateMatrix(); l.ankle.updateMatrix(); }
@@ -422,9 +436,12 @@ export function createFlier(scene, opts = {}) {
       lead[0].set(SH.x * sx, SH.y, SH.z);
       toModel(a.sh, lead[1].set(UPPER * sx, 0, 0));
       toModel(a.el, lead[2].set((FORE + 0.075) * sx, 0, 0));
-      toModel(l.knee, _k.set(0.05 * sx, 0.005, -0.17));
+      toModel(l.knee, _k.set(0.04 * sx, 0.005, -0.17));
       _wt.subVectors(_k, lead[2]).normalize().multiplyScalar(0.13).add(lead[2]);
-      shapeWing(k === 0 ? wingR : wingL, lead, _k, _wt, 0.058, 0.04, true, infl, flutter, k * 1.7);
+      // the inner edge runs inside the side of the chest, waist and hip and down the outside of the leg
+      root[1].set(0.14 * sx, 0, 0.1); root[2].set(0.095 * sx, 0, -0.12); root[3].set(0.135 * sx, 0, -0.31);
+      toModel(l.hip, root[4].set(0.05 * sx, 0, -0.19)); toModel(l.knee, root[5].set(0.038 * sx, 0, 0));
+      shapeWing(k === 0 ? wingR : wingL, lead, _k, _wt, 0.058, 0.04, true, infl, flutter, k * 1.7, root);
     }
     // leg wing: from the crotch to the ankles, between the inner sides of the legs
     toModel(legs[0].hip, legLead[0].set(0.05, 0.004, -0.07)); toModel(legs[1].hip, legLead[1].set(-0.05, 0.004, -0.07));
