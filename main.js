@@ -1,6 +1,6 @@
 import * as THREE from './vendor/three.module.min.js';
 import { createPost } from './post.js';
-import { createFlier, createCanopy } from './flier.js';
+import { createFlier, createCanopy, STAND_Y, SHOULDER_Y } from './flier.js';
 import { clamp, lerp, smooth, wrapAngle } from './util.js';
 import { aeroStep, G } from './aero.js';
 import { buildWorld, START_Y } from './world.js';
@@ -296,10 +296,10 @@ function resetPlayer() {
     score: 0, prox: 0, proxScore: 0, mult: 1, highT: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '', pin: 0, slideBonus: 0 });
   P.nearIds = new Set();
   P.pos.set(0, START_Y, -1.2); P.vel.set(0, 0, 0);
-  canopy.visible = false; canopy.scale.setScalar(1); canopy.position.set(0, 9.5, 0);
+  canopy.visible = false; canopy.scale.setScalar(1); canopy.position.set(0, SHOULDER_Y, 0); canopy.rotation.set(0, 0, 0); canopy.userData.k = 0; canopy.userData.settle(0);
   pivot.rotation.set(-Math.PI / 2, 0, 0);    // standing
   model.position.set(0, 0, 0);
-  pivot.position.set(0, 2.6, 0);
+  pivot.position.set(0, STAND_Y, 0);
   rig.position.copy(P.pos); rig.rotation.set(0, 0, 0);
 }
 resetPlayer();
@@ -607,7 +607,7 @@ function step(dt) {
 
   if (state === 'exit') {
     // little crouch then push off
-    pivot.position.y = 2.6 - Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) * 0.35;
+    pivot.position.y = STAND_Y - Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) * 0.35;
     if (stateT > 0.4) {
       state = 'fly'; stateT = 0;
       P.V = 9; P.gamma = P.gam = 0.2; P.cl = 0.5; P.h = 0;
@@ -814,18 +814,22 @@ function updateFlierVisual(dt) {
     const hang = state === 'landed' ? -Math.PI / 2 : -Math.PI / 2 + 0.15;
     pivot.rotation.x = lerp(pivot.rotation.x, hang, Math.min(1, dt * 4));
     pivot.rotation.z = lerp(pivot.rotation.z, P.bank, Math.min(1, dt * 4));
-    pivot.position.y = lerp(pivot.position.y, 2.6, Math.min(1, dt * 3));
+    pivot.position.y = lerp(pivot.position.y, STAND_Y, Math.min(1, dt * 3));
     model.rotation.set(0, 0, 0);
-    poseFlier(0, 0, 0, 0, true);
-    canopy.rotation.z = P.bank * 0.6;
-    canopy.rotation.x = -P.brake * 0.25;
+    if (state === 'landed') poseFlier(0, 0, 0, 0, true); else flier.poseCanopy(P.brake, P.bank, time);
+    canopy.position.y = pivot.position.y + SHOULDER_Y - STAND_Y;
     if (state === 'landed') {
-      canopy.scale.y = lerp(canopy.scale.y, 0.15, dt * 2);
-      canopy.position.y = lerp(canopy.position.y, 1, dt * 1.5);
-      canopy.position.z = lerp(canopy.position.z, -5, dt * 1.5);
+      // the canopy falls back behind the pilot and deflates, still on its lines
+      const k = canopy.userData.k = Math.min(1, canopy.userData.k + dt * 0.7), e = k * k * (3 - 2 * k);
+      canopy.userData.settle(e);
+      canopy.rotation.x = lerp(-P.brake * 0.25, -1.86, e);
+      canopy.rotation.z = lerp(canopy.rotation.z, 0, dt * 3);
+    } else {
+      canopy.rotation.z = P.bank * 0.6;
+      canopy.rotation.x = -P.brake * 0.25;
     }
   } else {
-    poseFlier(0, 0, 0, 0, true);
+    flier.pose(0, 0, 0, 0, true, time, state === 'exit' ? Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) : 0);   // knees bend for the push-off
   }
 }
 

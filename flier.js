@@ -1,197 +1,533 @@
 import * as THREE from './vendor/three.module.min.js';
 
-// Wingsuit pilot: smooth low-poly body, inflated wings with rib cells, painted suit and helmet.
-// Pilot frame: +z = head, -y = belly, +y = back, the pilot's right wing is on -x.
+// Wingsuit pilot, modelled in metres (a 1.80 m person, scaled up a little for the camera).
+// Pilot frame: +z = head, -y = belly / face, +y = back, the pilot's right side is -x.
+// Origin: middle of the torso, 1.26 m above the soles.
+// The body is lofted from cross-sections, the limbs have joints, the wings are inflated double surfaces.
 
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const sp = (v, e) => Math.sign(v) * Math.pow(Math.abs(v), e);
+
+// ---------- geometry helpers ----------
+// Catmull-Rom through rows of numbers, m samples per span
+function refine(rows, m = 3) {
+  const out = [], n = rows.length, W = rows[0].length;
+  const g = i => rows[clamp(i, 0, n - 1)];
+  for (let i = 0; i < n - 1; i++) for (let s = 0; s < m; s++) {
+    const t = s / m, p0 = g(i - 1), p1 = g(i), p2 = g(i + 1), p3 = g(i + 2), r = [];
+    for (let c = 0; c < W; c++) r.push(0.5 * (2 * p1[c] + (p2[c] - p0[c]) * t + (2 * p0[c] - 5 * p1[c] + 4 * p2[c] - p3[c]) * t * t + (3 * p1[c] - p0[c] - 3 * p2[c] + p3[c]) * t * t * t));
+    out.push(r);
+  }
+  out.push(rows[n - 1].slice());
+  return out;
+}
+// cross-sections along z: [z, rx, rFront(-y), rBack(+y), x, y, n] (n = superellipse exponent, 2 = ellipse)
+const norm = secs => secs.map(([z, rx, rf = rx, rb = rf, x = 0, y = 0, n = 2]) => [z, rx, rf, rb, x, y, n]);
+function ringPoint(r, a, off, out) {
+  const c = Math.cos(a), s = Math.sin(a), e = 2 / Math.max(1.5, r[6]);
+  return out.set(r[4] + sp(c, e) * Math.max(r[1] + off, 1e-4), r[5] + sp(s, e) * Math.max((s < 0 ? r[2] : r[3]) + off, 1e-4), r[0]);
+}
+function rowAt(rows, z) {
+  const up = rows[rows.length - 1][0] > rows[0][0];
+  let i = 0; while (i < rows.length - 2 && (up ? rows[i + 1][0] < z : rows[i + 1][0] > z)) i++;
+  const A = rows[i], B = rows[i + 1], t = clamp((z - A[0]) / (B[0] - A[0]), 0, 1);
+  return A.map((v, c) => v + (B[c] - v) * t);
+}
+const _v = new THREE.Vector3();
+function loft(secs, seg = 18, m = 3) {
+  const rows = m > 1 ? refine(norm(secs), m) : norm(secs), N = rows.length;
+  const flip = rows[N - 1][0] < rows[0][0];
+  const pos = [], idx = [];
+  for (const r of rows) for (let k = 0; k < seg; k++) { ringPoint(r, k / seg * Math.PI * 2, 0, _v); pos.push(_v.x, _v.y, _v.z); }
+  const tri = (a, b, c) => flip ? idx.push(a, c, b) : idx.push(a, b, c);
+  for (let i = 0; i < N - 1; i++) for (let k = 0; k < seg; k++) {
+    const a = i * seg + k, b = i * seg + (k + 1) % seg, c = a + seg, d = b + seg;
+    tri(a, b, c); tri(b, d, c);
+  }
+  const c0 = pos.length / 3, o = (N - 1) * seg;
+  pos.push(rows[0][4], rows[0][5], rows[0][0], rows[N - 1][4], rows[N - 1][5], rows[N - 1][0]);
+  for (let k = 0; k < seg; k++) { tri(c0, (k + 1) % seg, k); tri(c0 + 1, o + k, o + (k + 1) % seg); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx); g.computeVertexNormals();
+  return g;
+}
+// the suit print is projected from above (pilot frame), so it runs across body and wings without seams
+const UVK = 0.42;
+function planar(g, ox = 0, oz = 0) {
+  const p = g.attributes.position, uv = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i++) { uv[i * 2] = (p.getX(i) + ox) * UVK + 0.5; uv[i * 2 + 1] = (p.getZ(i) + oz) * UVK + 0.62; }
+  g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+  return g;
+}
+// a patch on a lofted surface: angle a0..a1 around, z from zLo(t)..zHi(t), lifted by `off`
+function patch(rows, a0, a1, zLo, zHi, off, nu = 20, nv = 6) {
+  const pos = [], idx = [];
+  for (let j = 0; j <= nv; j++) for (let i = 0; i <= nu; i++) {
+    const t = i / nu, a = lerp(a0, a1, t), z = lerp(zLo(t), zHi(t), j / nv);
+    ringPoint(rowAt(rows, z), a, off, _v); pos.push(_v.x, _v.y, _v.z);
+  }
+  for (let j = 0; j < nv; j++) for (let i = 0; i < nu; i++) { const a = j * (nu + 1) + i, b = a + 1, c = a + nu + 1, d = c + 1; idx.push(a, b, c, b, d, c); }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx); g.computeVertexNormals();
+  return g;
+}
+// flat webbing along points [x, y, z, nx, ny, nz] (n = outward direction of the body there)
+function strap(pts, w, th = 0.006, m = 4) {
+  const rows = refine(pts, m), pos = [], idx = [];
+  const T = new THREE.Vector3(), Nn = new THREE.Vector3(), S = new THREE.Vector3();
+  rows.forEach((r, i) => {
+    const a = rows[Math.max(0, i - 1)], b = rows[Math.min(rows.length - 1, i + 1)];
+    T.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]).normalize();
+    Nn.set(r[3], r[4], r[5]).normalize(); S.crossVectors(T, Nn).normalize(); Nn.crossVectors(S, T).normalize();
+    for (const [u, v] of [[-1, 0], [-1, 1], [1, 1], [1, 0]]) { _v.set(r[0], r[1], r[2]).addScaledVector(S, u * w / 2).addScaledVector(Nn, v * th); pos.push(_v.x, _v.y, _v.z); }
+  });
+  for (let i = 0; i < rows.length - 1; i++) for (let k = 0; k < 3; k++) { const a = i * 4 + k, b = a + 1, c = a + 4, d = c + 1; idx.push(a, c, b, b, c, d); }
+  let g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx); g = g.toNonIndexed(); g.computeVertexNormals();
+  return g;
+}
+// one geometry from several; entries may be [geometry, colour] to bake vertex colours (few draw calls per pilot)
+const _col = new THREE.Color();
+function merge(list) {
+  const items = list.map(e => Array.isArray(e) ? e : [e, null]);
+  let n = 0; for (const [g] of items) n += (g.index ? g.index.count : g.attributes.position.count);
+  const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3), col = items[0][1] ? new Float32Array(n * 3) : null;
+  let o = 0;
+  for (const [g0, c] of items) {
+    const g = g0.index ? g0.toNonIndexed() : g0;
+    if (!g.attributes.normal) g.computeVertexNormals();
+    pos.set(g.attributes.position.array, o); nor.set(g.attributes.normal.array, o);
+    if (col) { _col.set(c); for (let i = 0; i < g.attributes.position.count; i++) { col[o + i * 3] = _col.r; col[o + i * 3 + 1] = _col.g; col[o + i * 3 + 2] = _col.b; } }
+    o += g.attributes.position.array.length;
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+  if (col) g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  return g;
+}
+const BLACK = '#141518', DARK = '#23262c', WEB = '#17181b', STEEL = '#aab0b9', RED = '#e0242e', GREEN = '#39d353';
+const at = (g, x, y, z) => g.translate(x, y, z);
+
+// ---------- textures ----------
 function paintSuit() {
-  const c = document.createElement('canvas'); c.width = 512; c.height = 256;
+  const c = document.createElement('canvas'); c.width = 512; c.height = 512;
   const g = c.getContext('2d');
-  g.fillStyle = '#f4f1ea'; g.fillRect(0, 0, 512, 256);
+  g.fillStyle = '#f4f1ea'; g.fillRect(0, 0, 512, 512);
   const cols = ['#ff3f8e', '#ff8a1f', '#ffd23a', '#2f9bff', '#8b5cf6', '#2fd0c0'];
   let s = 7; const r = () => { s = (s * 16807) % 2147483647; return (s - 1) / 2147483646; };
-  for (let i = 0; i < 11; i++) {
-    const x = r() * 512, y = r() * 256, rad = 40 + r() * 70;
-    const grd = g.createRadialGradient(x, y, 2, x, y, rad);
+  for (let i = 0; i < 26; i++) {
+    const x = r() * 512, y = r() * 512, rad = 36 + r() * 64;
     const col = cols[Math.floor(r() * cols.length)];
-    grd.addColorStop(0, col + 'dd'); grd.addColorStop(0.5, col + '88'); grd.addColorStop(1, col + '00');
-    g.fillStyle = grd;
-    g.beginPath();
-    for (let k = 0; k <= 14; k++) { const a = k / 14 * Math.PI * 2, rr = rad * (0.6 + r() * 0.5); g.lineTo(x + Math.cos(a) * rr, y + Math.sin(a) * rr * 0.7); }
-    g.fill();
+    for (const [dx, dy] of [[0, 0], [512, 0], [-512, 0], [0, 512], [0, -512]]) {
+      const grd = g.createRadialGradient(x + dx, y + dy, 2, x + dx, y + dy, rad);
+      grd.addColorStop(0, col + 'dd'); grd.addColorStop(0.5, col + '88'); grd.addColorStop(1, col + '00');
+      g.fillStyle = grd;
+      g.beginPath();
+      let q = i * 131 + 3; const rq = () => { q = (q * 16807) % 2147483647; return (q - 1) / 2147483646; };
+      for (let k = 0; k <= 14; k++) { const a = k / 14 * Math.PI * 2, rr = rad * (0.6 + rq() * 0.5); g.lineTo(x + dx + Math.cos(a) * rr, y + dy + Math.sin(a) * rr * 0.8); }
+      g.fill();
+    }
   }
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; t.wrapS = t.wrapT = THREE.RepeatWrapping;
   return t;
 }
-function paintHelmet() {
-  const c = document.createElement('canvas'); c.width = 256; c.height = 128;
+// helmet paint, seen from the side: u = front -> back, v = bottom -> top; bands sweep back from the visor pivot
+function paintHelmet(base, bands) {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 256;
   const g = c.getContext('2d');
-  const cols = ['#ff4f7a', '#ffb02f', '#ffe14a', '#3fc6a8', '#3f8fff', '#c050ff', '#ff6a3a'];
-  for (let y = 0; y < 128; y += 2) for (let x = 0; x < 256; x += 2) {
-    const v = Math.sin(x * 0.07 + Math.sin(y * 0.09) * 2.2) + Math.cos(y * 0.11 + Math.sin(x * 0.05) * 1.8);
-    g.fillStyle = cols[Math.floor((v + 2) * 1.75) % cols.length]; g.fillRect(x, y, 2, 2);
+  g.fillStyle = base; g.fillRect(0, 0, 256, 256);
+  const n = bands.length, sm = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
+  for (let i = 0; i < n; i++) {
+    g.fillStyle = bands[i]; g.beginPath();
+    const edge = (u, k) => { const w = 0.6 / n * sm(0.3, 0.95, u); return 0.5 + 0.1 * sm(0.3, 1, u) + (k - n / 2) * w; };
+    for (let x = 70; x <= 256; x += 6) g.lineTo(x, 256 - edge(x / 256, i) * 256);
+    for (let x = 256; x >= 70; x -= 6) g.lineTo(x, 256 - edge(x / 256, i + 1) * 256);
+    g.fill();
   }
-  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace;
+  g.fillStyle = '#15171b'; g.fillRect(0, 244, 256, 12);                    // rubber trim at the rim
+  const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
   return t;
 }
 
-// rib cells: grooves darken and catch less light, the cell bellies get a soft sheen
-function ribMaterial(map, cells) {
-  const m = new THREE.MeshStandardMaterial({ map, roughness: 0.62, metalness: 0.0, side: THREE.DoubleSide });
+// ---------- materials ----------
+// a cheap analytic sky / ground reflection for glossy parts (there is no environment map in the scene)
+function gloss(m, k, f0, tintA = [1, 1, 1], tintB = tintA) {
+  const v3 = c => `vec3(${c.map(x => x.toFixed(3)).join(',')})`;
   m.onBeforeCompile = sh => {
-    sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `#include <map_fragment>
-      float cell = fract(vMapUv.x * ${cells.toFixed(1)});
-      float groove = smoothstep(0.0, 0.18, cell) * smoothstep(1.0, 0.82, cell);
-      diffuseColor.rgb *= 0.8 + 0.2 * groove;
-      diffuseColor.rgb *= 0.9 + 0.1 * smoothstep(0.0, 0.12, vMapUv.y) * smoothstep(1.0, 0.85, vMapUv.y);`);
+    sh.fragmentShader = sh.fragmentShader.replace('#include <opaque_fragment>', `
+      { vec3 vd = normalize(vViewPosition);
+        vec3 rw = normalize((vec4(reflect(-vd, normal), 0.0) * viewMatrix).xyz);
+        float fr = pow(1.0 - clamp(dot(vd, normal), 0.0, 1.0), 4.0);
+        vec3 env = mix(vec3(0.16, 0.2, 0.13), mix(vec3(1.0, 1.0, 1.0), vec3(0.2, 0.42, 0.9), smoothstep(0.0, 0.6, rw.y)), smoothstep(-0.1, 0.03, rw.y));
+        outgoingLight += env * mix(${v3(tintA)}, ${v3(tintB)}, fr) * (${f0.toFixed(3)} + ${(1 - f0).toFixed(3)} * fr) * ${k.toFixed(3)}; }
+      #include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => 'rib' + cells;
+  m.customProgramCacheKey = () => 'gloss' + [k, f0, ...tintA, ...tintB].join('_');
   return m;
+}
+// wing fabric: seams along the ribs, pillow shading, binding tape at the trailing edge, mesh inlets underneath
+function ribMaterial(map, cells) {
+  const m = new THREE.MeshStandardMaterial({ map, roughness: 0.6, metalness: 0.0 });
+  m.onBeforeCompile = sh => {
+    sh.vertexShader = sh.vertexShader.replace('#include <common>', 'attribute vec2 aCell;\nvarying vec2 vCell;\n#include <common>').replace('#include <begin_vertex>', '#include <begin_vertex>\nvCell = aCell;');
+    sh.fragmentShader = sh.fragmentShader.replace('#include <common>', 'varying vec2 vCell;\n#include <common>').replace('#include <map_fragment>', `#include <map_fragment>
+      float cx = vCell.x * ${cells.toFixed(1)};
+      float cell = fract(cx);
+      float under = step(1.0, vCell.y);
+      float vv = under > 0.5 ? 2.0 - vCell.y : vCell.y;
+      float groove = smoothstep(0.0, 0.14, cell) * smoothstep(1.0, 0.86, cell);
+      diffuseColor.rgb *= 0.74 + 0.26 * groove;
+      diffuseColor.rgb *= 0.88 + 0.12 * smoothstep(0.0, 0.12, vv) * smoothstep(1.0, 0.8, vv);
+      diffuseColor.rgb *= 1.0 - 0.22 * under;
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03), smoothstep(0.955, 0.975, vv));
+      float inlet = under * smoothstep(0.05, 0.065, vv) * smoothstep(0.2, 0.185, vv) * smoothstep(0.16, 0.24, cell) * smoothstep(0.84, 0.76, cell) * step(0.5, mod(floor(cx), 2.0));
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.02), inlet);`);
+  };
+  m.customProgramCacheKey = () => 'rib2_' + cells;
+  return m;
+}
+
+// ---------- static parts (shared by all pilots) ----------
+// torso: crotch -> neck
+const TORSO = [
+  [-0.47, 0.04, 0.035, 0.035], [-0.445, 0.11, 0.078, 0.085, 0, 0, 2.3], [-0.39, 0.162, 0.1, 0.112, 0, 0, 2.4], [-0.31, 0.176, 0.106, 0.116, 0, 0, 2.5],
+  [-0.22, 0.167, 0.106, 0.104, 0, 0, 2.5], [-0.12, 0.154, 0.102, 0.094, 0, 0, 2.5], [-0.02, 0.162, 0.11, 0.1, 0, 0, 2.5], [0.08, 0.176, 0.12, 0.108, 0, 0, 2.5],
+  [0.17, 0.186, 0.116, 0.108, 0, 0, 2.5], [0.23, 0.18, 0.1, 0.098, 0, 0, 2.4], [0.268, 0.138, 0.082, 0.086, 0, 0, 2.3], [0.298, 0.086, 0.068, 0.072, 0, 0, 2.1],
+  [0.33, 0.06, 0.06, 0.063], [0.41, 0.056, 0.058, 0.058],
+];
+// helmet shell (full face), head-local: z up, -y = face
+const HELMET = [
+  [-0.128, 0.07, 0.1, 0.064, 0, 0, 2.2], [-0.112, 0.094, 0.128, 0.088, 0, 0, 2.3], [-0.08, 0.108, 0.146, 0.11, 0, 0, 2.4], [-0.04, 0.116, 0.15, 0.125, 0, 0, 2.3],
+  [0.0, 0.12, 0.146, 0.134, 0, 0, 2.2], [0.04, 0.12, 0.14, 0.138, 0, 0, 2.15], [0.078, 0.113, 0.128, 0.133, 0, 0, 2.1], [0.108, 0.096, 0.108, 0.115],
+  [0.13, 0.068, 0.076, 0.083], [0.143, 0.034, 0.038, 0.042], [0.147, 0.006, 0.006, 0.006],
+];
+const SH = { x: 0.178, y: 0.004, z: 0.222 }, UPPER = 0.29, FORE = 0.262;      // shoulder joint, arm segment lengths
+const HIP = { x: 0.094, y: 0, z: -0.36 }, THIGH = 0.41, SHIN = 0.41;          // hip joint, leg segment lengths
+let PARTS = null;
+function parts() {
+  if (PARTS) return PARTS;
+  const P = {};
+  const torsoRows = refine(norm(TORSO), 3);
+  const torsoY = (x, z, back) => { const r = rowAt(torsoRows, z), n = r[6]; return r[5] + (back ? 1 : -1) * (back ? r[3] : r[2]) * Math.pow(Math.max(0, 1 - Math.pow(Math.min(1, Math.abs(x) / r[1]), n)), 1 / n); };
+  P.torso = planar(loft(TORSO, 24, 3));
+  const collar = loft([[0.3, 0.07, 0.066, 0.07], [0.33, 0.066, 0.066, 0.068], [0.37, 0.07, 0.07, 0.07], [0.385, 0.06, 0.06, 0.06]], 16, 2);
+  // limbs (built along z, turned outwards later)
+  P.upper = loft([[-0.06, 0.03], [-0.02, 0.064], [0.03, 0.071], [0.1, 0.064], [0.2, 0.058], [UPPER, 0.055], [UPPER + 0.04, 0.03]], 14, 2);
+  P.fore = loft([[-0.04, 0.03], [0, 0.054], [0.07, 0.056], [0.16, 0.05], [0.235, 0.044], [FORE, 0.042], [FORE + 0.02, 0.03]], 14, 2);
+  P.cuff = loft([[FORE - 0.035, 0.046], [FORE - 0.03, 0.05], [FORE + 0.008, 0.05], [FORE + 0.014, 0.044]], 14, 1);
+  P.thigh = loft([[0.07, 0.05], [0.02, 0.092, 0.094, 0.098], [-0.08, 0.094, 0.096, 0.094], [-0.2, 0.084, 0.086, 0.082], [-0.32, 0.072, 0.072, 0.07], [-THIGH, 0.066, 0.066, 0.064], [-THIGH - 0.04, 0.04]], 16, 2);
+  P.shin = loft([[0.04, 0.04], [0, 0.064, 0.062, 0.064], [-0.1, 0.064, 0.056, 0.073], [-0.2, 0.058, 0.052, 0.064], [-0.3, 0.05, 0.048, 0.052], [-0.37, 0.047, 0.047, 0.047], [-SHIN - 0.02, 0.04]], 16, 2);
+  // bootie: foot-local z = forward, y = up; the sole is flat
+  const FOOT = [[-0.082, 0.02, 0.02, 0.03], [-0.068, 0.04, 0.05, 0.06], [-0.02, 0.048, 0.054, 0.08], [0.04, 0.051, 0.052, 0.066], [0.09, 0.053, 0.05, 0.046], [0.145, 0.052, 0.046, 0.036], [0.182, 0.044, 0.04, 0.03], [0.205, 0.022, 0.024, 0.018]]
+    .map(([z, rx, rf, rb]) => [z, rx, rf, rb, 0, rf - 0.078, 3]);
+  P.foot = loft(FOOT, 14, 2).rotateX(Math.PI / 2);
+  P.sole = merge([
+    loft(FOOT.map(([z, rx, rf]) => [z * 1.02, rx * 1.04, 0.012, 0.006, 0, -0.078, 3.5]), 14, 2),
+    loft(FOOT.slice(4).map(([z, rx, rf, rb, x, y, n]) => [z + 0.003, rx + 0.003, rf + 0.002, rb + 0.004, x, y, n]), 14, 2),      // toe cap
+  ]).rotateX(Math.PI / 2);
+  // glove (left hand, x = along the arm, thumb towards +z); a fist around the wing grip
+  const hand = merge([
+    loft([[0, 0.04, 0.034, 0.034], [0.03, 0.047, 0.03, 0.03, 0, 0, 2.6], [0.065, 0.05, 0.038, 0.03, 0, 0, 3], [0.1, 0.048, 0.042, 0.03, 0, 0, 3], [0.118, 0.04, 0.038, 0.024, 0, 0, 3], [0.128, 0.018, 0.02, 0.012]], 12, 2).rotateY(Math.PI / 2),
+    at(new THREE.CapsuleGeometry(0.015, 0.045, 3, 8).rotateZ(Math.PI / 2).rotateY(-0.5), 0.075, -0.016, 0.05),
+  ]);
+  // forearm with elbow, glove and (left arm) the altimeter, per side: [left, right]
+  P.forearm = [1, -1].map(sx => {
+    const list = [[P.fore.clone().rotateY(sx * Math.PI / 2), DARK], [new THREE.SphereGeometry(0.057, 12, 8), DARK], [at(hand.clone().scale(sx, 1, 1), FORE * sx, 0, 0), BLACK]];
+    if (sx > 0) list.push([at(new THREE.CylinderGeometry(0.034, 0.036, 0.022, 16), FORE * 0.8, 0.05, 0), BLACK], [at(new THREE.CylinderGeometry(0.029, 0.029, 0.004, 16), FORE * 0.8, 0.062, 0), '#f2f2ee']);
+    return merge(list);
+  });
+  P.shinKnee = merge([P.shin, new THREE.SphereGeometry(0.066, 12, 8)]);
+  // helmet
+  const hRows = refine(norm(HELMET), 3);
+  const shell = loft(HELMET, 28, 3);
+  { const p = shell.attributes.position, uv = new Float32Array(p.count * 2);
+    for (let i = 0; i < p.count; i++) { uv[i * 2] = (p.getY(i) + 0.15) / 0.29; uv[i * 2 + 1] = (p.getZ(i) + 0.128) / 0.275; }
+    shell.setAttribute('uv', new THREE.BufferAttribute(uv, 2)); }
+  P.shell = shell;
+  const F = -Math.PI / 2, PH = 1.22;
+  const lens = s => t => { const q = Math.pow(Math.max(0, 1 - Math.pow(Math.abs(t * 2 - 1), 3.4)), 1 / 3.4); return 0.018 + s * q * (s < 0 ? 0.046 * (1 - 0.3 * (t * 2 - 1) ** 2) : 0.052); };
+  P.visor = patch(hRows, F - PH, F + PH, lens(-1), lens(1), 0.0045, 26, 7);
+  const lensF = s => t => { const q = Math.pow(Math.max(0, 1 - Math.pow(Math.abs(t * 2 - 1), 4)), 1 / 4); return 0.018 + s * q * (s < 0 ? 0.056 * (1 - 0.25 * (t * 2 - 1) ** 2) : 0.062); };
+  const blackBits = [patch(hRows, F - PH - 0.07, F + PH + 0.07, lensF(-1), lensF(1), 0.002, 26, 7)];
+  for (const s of [-1, 1]) {                                                  // visor pivots
+    ringPoint(rowAt(hRows, 0.018), F + s * (PH + 0.06), 0.002, _v);
+    blackBits.push(at(new THREE.CylinderGeometry(0.017, 0.019, 0.01, 12).rotateZ(Math.PI / 2).rotateY(-s * 0.25), _v.x, _v.y, _v.z));
+  }
+  for (const dx of [-0.03, 0, 0.03]) { ringPoint(rowAt(hRows, -0.075), F + dx / 0.146, 0.001, _v); blackBits.push(at(new THREE.BoxGeometry(0.02, 0.006, 0.006), _v.x, _v.y, _v.z)); }   // chin vents
+  // neck roll under the shell
+  blackBits.push(at(new THREE.TorusGeometry(0.074, 0.024, 8, 20).rotateZ(Math.PI / 2).scale(1, 1.12, 1), 0, 0.014, -0.118));
+  // action camera on top
+  const cam = [at(new THREE.BoxGeometry(0.03, 0.03, 0.014), 0, -0.035, 0.145), at(new THREE.BoxGeometry(0.062, 0.036, 0.044), 0, -0.04, 0.174)];
+  cam.push(at(new THREE.CylinderGeometry(0.013, 0.013, 0.012, 12), 0.012, -0.061, 0.178));
+  blackBits.push(...cam);
+  P.helmetBits = merge([...blackBits.map(g => [g, BLACK]), [at(new THREE.CylinderGeometry(0.009, 0.009, 0.004, 12), 0.012, -0.069, 0.178), '#3b4a66']]);
+
+  // ---- rig: container on the back, harness over the suit
+  const backY = z => torsoY(0, z, true);
+  const CONT = [[-0.268, 0.08, 0.02, 0.03], [-0.25, 0.122, 0.03, 0.062], [-0.2, 0.136, 0.03, 0.084], [-0.06, 0.141, 0.03, 0.09], [0.07, 0.145, 0.03, 0.086], [0.17, 0.148, 0.03, 0.07], [0.225, 0.138, 0.03, 0.05], [0.25, 0.1, 0.02, 0.026]]
+    .map(([z, rx, rf, rb]) => [z, rx, rf, rb, 0, backY(z) - 0.012, 3.6]);
+  P.container = loft(CONT, 20, 3);
+  const cRows = refine(norm(CONT), 3);
+  const B = Math.PI / 2;
+  // pin-cover flaps down the middle, side flap seams, the gap between reserve and main container
+  const flaps = merge([
+    patch(cRows, B - 0.42, B + 0.42, () => 0.02, () => 0.215, 0.006, 6, 6),
+    patch(cRows, B - 0.36, B + 0.36, () => -0.235, () => -0.005, 0.006, 6, 6),
+  ]);
+  const trim = [patch(cRows, B - 1.02, B + 1.02, () => -0.004, () => 0.016, 0.003, 12, 1)];
+  for (const s of [-1, 1]) trim.push(patch(cRows, B + s * 0.78, B + s * 0.86, () => -0.24, () => 0.225, 0.003, 1, 10));
+  // main lift webs: from the container over the shoulders and down the chest, chest strap
+  const web = [];
+  for (const s of [-1, 1]) {
+    const x = 0.098 * s;
+    web.push(strap([[x * 0.9, backY(0.2) + 0.05, 0.2, 0, 1, 0.2], [x, backY(0.262) + 0.012, 0.262, 0, 0.7, 0.7], [x, 0.0, 0.287, 0, 0, 1], [x, torsoY(x, 0.262, false) - 0.004, 0.262, 0, -0.7, 0.7],
+      [x * 1.05, torsoY(x, 0.18, false) - 0.004, 0.18, 0, -1, 0.1], [x * 1.1, torsoY(x * 1.1, 0.05, false) - 0.004, 0.05, 0, -1, 0], [x * 1.22, torsoY(x * 1.22, -0.1, false) - 0.004, -0.1, 0, -1, 0], [x * 1.4, torsoY(x * 1.4, -0.24, false) - 0.004, -0.24, s * 0.3, -1, 0]], 0.046, 0.007));
+    web.push(strap([[x, 0.03, 0.286, 0, 0, 1], [x, torsoY(x, 0.262, false) - 0.008, 0.262, 0, -0.7, 0.7], [x * 1.04, torsoY(x, 0.2, false) - 0.008, 0.2, 0, -1, 0.1]], 0.06, 0.012, 3));   // mud flaps
+  }
+  web.push(strap([[-0.115, torsoY(0.115, 0.115, false) - 0.008, 0.115, -0.3, -1, 0], [-0.05, torsoY(0.05, 0.115, false) - 0.008, 0.115, 0, -1, 0], [0.05, torsoY(0.05, 0.115, false) - 0.008, 0.115, 0, -1, 0], [0.115, torsoY(0.115, 0.115, false) - 0.008, 0.115, 0.3, -1, 0]], 0.03, 0.006));
+  // zips down the front of the suit
+  for (const s of [-1, 1]) web.push(strap([[0.035 * s, torsoY(0.035, 0.27, false) - 0.001, 0.27, 0, -1, 0.3], [0.05 * s, torsoY(0.05, 0.1, false) - 0.001, 0.1, 0, -1, 0], [0.07 * s, torsoY(0.07, -0.15, false) - 0.001, -0.15, 0, -1, 0], [0.095 * s, torsoY(0.095, -0.4, false) - 0.001, -0.4, 0, -1, 0]], 0.012, 0.003));
+  const webbing = merge([...web, ...trim]);
+  // metal: three-ring releases, chest strap buckle, reserve handle
+  const metal = [];
+  for (const s of [-1, 1]) {
+    const x = 0.1 * s, y = torsoY(x, 0.2, false) - 0.022;
+    metal.push(at(new THREE.TorusGeometry(0.017, 0.004, 5, 12).rotateX(Math.PI / 2), x, y, 0.215), at(new THREE.TorusGeometry(0.011, 0.003, 5, 10).rotateX(Math.PI / 2), x, y - 0.002, 0.192));
+  }
+  metal.push(at(new THREE.BoxGeometry(0.036, 0.008, 0.036), 0.03, torsoY(0.03, 0.115, false) - 0.016, 0.115));
+  metal.push(at(new THREE.TorusGeometry(0.026, 0.005, 5, 12, Math.PI * 1.4).rotateX(Math.PI / 2).rotateY(0.6), 0.118, torsoY(0.118, 0.035, false) - 0.014, 0.03));
+  const steel = merge(metal);
+  // cutaway pillow (the pilot's right), pilot chute handle at the bottom of the container
+  const cutaway = at(new THREE.CapsuleGeometry(0.017, 0.045, 3, 8).scale(1, 0.75, 1).rotateX(Math.PI / 2), -0.118, torsoY(0.118, 0.035, false) - 0.016, 0.035);
+  const pud = at(new THREE.CapsuleGeometry(0.02, 0.03, 3, 8).rotateZ(Math.PI / 2), -0.085, backY(-0.26) + 0.035, -0.272);
+  P.torsoBits = merge([[collar, DARK], [flaps, BLACK], [webbing, WEB], [steel, STEEL], [cutaway, RED], [pud, GREEN]]);
+  return (PARTS = P);
 }
 
 export function createFlier(scene, opts = {}) {
   const rig = new THREE.Group(), pivot = new THREE.Group(), model = new THREE.Group();
   rig.add(pivot); pivot.add(model); scene.add(rig);
-  model.scale.setScalar(1.7);
+  model.scale.setScalar(1.65);
+  const P = parts();
   const suitTex = paintSuit();
-  const suitMat = new THREE.MeshStandardMaterial({ map: suitTex, roughness: 0.7 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: '#4a4f56', roughness: 0.85 });
-  const black = new THREE.MeshStandardMaterial({ color: '#1b1d21', roughness: 0.55 });
-  const sole = new THREE.MeshStandardMaterial({ color: '#2b2b2b', roughness: 0.95 });
-  const shoe = new THREE.MeshStandardMaterial({ color: '#7a8068', roughness: 0.8 });
-  const skin = new THREE.MeshStandardMaterial({ color: '#e7b48f', roughness: 0.7 });
-  const accent = new THREE.MeshStandardMaterial({ color: '#ff6a2a', roughness: 0.5 });
-  const helmetMat = new THREE.MeshStandardMaterial({ map: paintHelmet(), roughness: 0.25, metalness: 0.1 });
-  const visorMat = new THREE.MeshStandardMaterial({ color: '#141a22', roughness: 0.05, metalness: 0.8 });
-  const add = (geo, mat, x, y, z, parent = model) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = true; parent.add(m); return m; };
+  const suitMat = new THREE.MeshStandardMaterial({ map: suitTex, roughness: 0.72 });
+  const dark = new THREE.MeshStandardMaterial({ color: DARK, roughness: 0.8 });
+  const bits = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.65, side: THREE.DoubleSide });
+  const rubber = new THREE.MeshStandardMaterial({ color: '#2a2c31', roughness: 0.9 });
+  const accent = new THREE.MeshStandardMaterial({ color: opts.accent || opts.tint || '#ff6a2a', roughness: 0.65 });
+  const helmetMat = gloss(new THREE.MeshStandardMaterial({ map: opts.tint ? paintHelmet(opts.tint, ['#ffffff', '#15171b', '#ffffff']) : paintHelmet('#f6f5f1', ['#ff3f8e', '#ff8a1f', '#ffd23a', '#2fd0c0', '#2f9bff', '#8b5cf6']), roughness: 0.22 }), 0.55, 0.06);
+  const visorMat = gloss(new THREE.MeshStandardMaterial({ color: '#070a12', roughness: 0.08, metalness: 0.2 }), 1.3, 0.22, [0.3, 0.55, 1.25], [1.15, 0.55, 0.95]);
+  const ARM_CELLS = 8, LEG_CELLS = 7;
+  const wingMatA = ribMaterial(suitTex, ARM_CELLS), wingMatL = ribMaterial(suitTex, LEG_CELLS);
+  if (opts.tint) for (const m of [suitMat, wingMatA, wingMatL]) m.color.set(opts.tint);
 
-  // torso, container, chest strap
-  add(new THREE.CapsuleGeometry(0.17, 0.42, 6, 12).rotateX(Math.PI / 2).scale(1.2, 0.72, 1), suitMat, 0, 0, 0);
-  add(new THREE.CapsuleGeometry(0.15, 0.24, 4, 10).rotateX(Math.PI / 2).scale(1.15, 0.55, 1), accent, 0, 0.13, 0.02);   // container
-  add(new THREE.BoxGeometry(0.06, 0.03, 0.12), new THREE.MeshStandardMaterial({ color: '#39d353' }), 0.07, 0.205, 0.17);   // handle
-  add(new THREE.TorusGeometry(0.17, 0.02, 6, 16).rotateY(Math.PI / 2).scale(1, 0.75, 1), black, 0, 0, 0.18);            // harness
-  // head
-  const head = new THREE.Group(); head.position.set(0, 0.05, 0.43); model.add(head);
-  add(new THREE.SphereGeometry(0.145, 18, 12).scale(1, 0.95, 1.1), helmetMat, 0, 0, 0, head);
-  add(new THREE.SphereGeometry(0.135, 16, 8, -1.15, 2.3, 1.15, 1.0).rotateX(-Math.PI / 2).scale(1, 1, 1.12), visorMat, 0, -0.012, 0.012, head);
-  add(new THREE.BoxGeometry(0.045, 0.035, 0.06), black, 0, 0.14, 0.02, head);                                           // camera
-  // legs with shoes
-  const legs = [];
+  const add = (geo, mat, parent = model, shadow = true) => { const m = new THREE.Mesh(geo, mat); m.castShadow = shadow; parent.add(m); return m; };
+  const group = (parent, x, y, z) => { const g = new THREE.Group(); g.position.set(x, y, z); parent.add(g); return g; };
+
+  // torso with rig and harness
+  add(P.torso, suitMat); add(P.container, accent); add(P.torsoBits, bits, model, false);
+  // head: `head` is turned by the game (looking into the turn), `tilt` holds the pose (looking ahead in flight)
+  const head = group(model, 0, -0.004, 0.335), tilt = group(head, 0, 0, 0), helmet = group(tilt, 0, -0.012, 0.118);
+  add(P.shell, helmetMat, helmet); add(P.visor, visorMat, helmet, false); add(P.helmetBits, bits, helmet, false);
+  // arms: shoulder -> elbow (the glove is part of the forearm)
+  const arms = [], legs = [];
   for (const sx of [-1, 1]) {
-    const leg = new THREE.Group(); leg.position.set(0.1 * sx, -0.01, -0.3); model.add(leg);
-    add(new THREE.CapsuleGeometry(0.058, 0.66, 4, 10).rotateX(Math.PI / 2), suitMat, 0, 0.0, -0.4, leg);
-    add(new THREE.CapsuleGeometry(0.058, 0.13, 4, 8).rotateX(-0.2).scale(1, 0.85, 1), shoe, 0, -0.05, -0.8, leg);        // shoe
-    add(new THREE.BoxGeometry(0.115, 0.035, 0.27), sole, 0, -0.1, -0.79, leg);                                            // sole
-    legs.push(leg);
+    const sh = group(model, SH.x * sx, SH.y, SH.z), el = group(sh, UPPER * sx, 0, 0);
+    const turn = g => g.clone().rotateY(sx * Math.PI / 2);
+    add(turn(P.upper), dark, sh); add(P.forearm[sx > 0 ? 0 : 1], bits, el); add(turn(P.cuff), accent, el, false);
+    arms.push({ sh, el, sx });
   }
-  // arms with hands
-  const arms = [];
+  // legs: hip -> knee -> ankle
   for (const sx of [-1, 1]) {
-    const arm = new THREE.Group(); arm.position.set(0.19 * sx, 0.01, 0.25); model.add(arm);
-    add(new THREE.CapsuleGeometry(0.055, 0.56, 4, 10).rotateZ(Math.PI / 2), suitMat, 0.32 * sx, 0, 0, arm);
-    add(new THREE.SphereGeometry(0.055, 10, 8).scale(1.2, 0.7, 1.1), skin, 0.68 * sx, 0, 0.01, arm);
-    arms.push(arm);
+    const hip = group(model, HIP.x * sx, HIP.y, HIP.z), knee = group(hip, 0, 0, -THIGH), ankle = group(knee, 0, 0, -SHIN);
+    add(planar(P.thigh.clone(), HIP.x * sx, HIP.z), suitMat, hip);
+    add(planar(P.shinKnee.clone(), HIP.x * sx, HIP.z - THIGH), suitMat, knee);
+    add(planar(P.foot.clone(), HIP.x * sx, HIP.z - THIGH - SHIN), suitMat, ankle); add(P.sole, rubber, ankle, false);
+    legs.push({ hip, knee, ankle, sx });
   }
-  // wings: indexed grids so the normals are smooth; reshaped every frame
-  const makeWing = (nu, nv, mat) => {
+
+  // ---- wings: closed, inflated surfaces (top + bottom), reshaped every frame
+  const makeWing = (cells, nv, mat, flip) => {
+    const nu = cells * 4, NV = nv * 2 + 1, n = (nu + 1) * NV;
     const g = new THREE.BufferGeometry();
-    const n = (nu + 1) * (nv + 1);
     g.setAttribute('position', new THREE.BufferAttribute(new Float32Array(n * 3), 3));
-    const uv = new Float32Array(n * 2);
-    for (let i = 0; i <= nu; i++) for (let j = 0; j <= nv; j++) { const k = i * (nv + 1) + j; uv[k * 2] = i / nu; uv[k * 2 + 1] = j / nv; }
-    g.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    g.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(n * 2), 2));
+    const cell = new Float32Array(n * 2);
+    for (let i = 0; i <= nu; i++) for (let j = 0; j < NV; j++) { const k = i * NV + j; cell[k * 2] = i / nu; cell[k * 2 + 1] = j / nv; }
+    g.setAttribute('aCell', new THREE.BufferAttribute(cell, 2));
     const idx = [];
-    for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
-      const a = i * (nv + 1) + j, b = a + nv + 1;
-      idx.push(a, a + 1, b, b, a + 1, b + 1);
+    for (let i = 0; i < nu; i++) for (let j = 0; j < NV - 1; j++) {
+      const a = i * NV + j, b = a + 1, c = a + NV, d = c + 1;
+      if (flip) idx.push(a, b, c, b, d, c); else idx.push(a, c, b, b, c, d);
     }
     g.setIndex(idx);
     const m = new THREE.Mesh(g, mat);
     m.castShadow = true; m.frustumCulled = false;
     model.add(m);
-    return { m, g, nu, nv };
+    return { m, g, nu, nv, NV, cells, uvDone: false };
   };
-  const ARM_CELLS = 9, LEG_CELLS = 11;
-  const wingMatA = ribMaterial(suitTex, ARM_CELLS), wingMatL = ribMaterial(suitTex, LEG_CELLS);
-  if (opts.tint) { for (const m of [suitMat, wingMatA, wingMatL]) m.color.set(opts.tint); accent.color.set(opts.accent || opts.tint); }
-  const wingL = makeWing(ARM_CELLS * 3, 8, wingMatA), wingR = makeWing(ARM_CELLS * 3, 8, wingMatA), wingLeg = makeWing(LEG_CELLS * 3, 9, wingMatL);
-  wingL.cells = wingR.cells = ARM_CELLS; wingLeg.cells = LEG_CELLS;
+  const wingR = makeWing(ARM_CELLS, 7, wingMatA, true), wingL = makeWing(ARM_CELLS, 7, wingMatA, false), wingLeg = makeWing(LEG_CELLS, 7, wingMatL, false);
 
-  const _wa = new THREE.Vector3(), _wb = new THREE.Vector3(), _p = new THREE.Vector3();
+  const V = () => new THREE.Vector3();
+  const _a = V(), _b = V(), _p = V(), _n = V(), _c = V(), _e1 = V(), _e2 = V();
   let time = 0;
-  // leading edge a0->a1, trailing edge b0->b1; the trailing edge is scalloped between ribs
-  function shapeWing(w, a0, a1, b0, b1, bulge, wave, phase) {
+  // lead: the leading edge as a polyline (along the arm / across the hips); b0 -> b1: the trailing edge.
+  // t0, t1: half thickness at both ends; tip: close the surface at u = 1 (wing tip at the hand)
+  function shapeWing(w, lead, b0, b1, t0, t1, tip, infl, wave, phase) {
     const pos = w.g.attributes.position.array;
-    for (let i = 0; i <= w.nu; i++) for (let j = 0; j <= w.nv; j++) {
-      const u = i / w.nu, v = j / w.nv;
-      _wa.lerpVectors(a0, a1, u); _wb.lerpVectors(b0, b1, u);
-      _p.lerpVectors(_wa, _wb, v);
+    const len = [0]; for (let i = 1; i < lead.length; i++) len.push(len[i - 1] + lead[i].distanceTo(lead[i - 1]));
+    const L = len[len.length - 1];
+    _e1.subVectors(lead[lead.length - 1], lead[0]); _e2.subVectors(b0, lead[0]);
+    _n.crossVectors(_e1, _e2).normalize(); if (_n.y < 0) _n.negate();
+    for (let i = 0; i <= w.nu; i++) {
+      const u = i / w.nu;
+      let s = 0; while (s < lead.length - 2 && len[s + 1] < u * L) s++;
+      _a.lerpVectors(lead[s], lead[s + 1], clamp((u * L - len[s]) / Math.max(1e-6, len[s + 1] - len[s]), 0, 1));
+      _b.lerpVectors(b0, b1, u);
+      _c.subVectors(_b, _a).normalize();
       const cell = Math.abs(Math.sin(u * w.cells * Math.PI));
-      _p.y -= bulge * Math.sin(Math.PI * Math.min(1, v * 1.15)) * (0.45 + 0.55 * cell);
-      _p.y += wave * Math.sin(time * 34 + phase + u * 6 + v * 3) * v * (0.4 + u);
-      if (j === w.nv) _p.addScaledVector(_wb.set(0, 0, 1), 0.035 * (1 - cell));     // scallops
-      const k = (i * (w.nv + 1) + j) * 3;
-      pos[k] = _p.x; pos[k + 1] = _p.y; pos[k + 2] = _p.z;
+      const T = lerp(t0, t1, u) * (tip ? Math.sqrt(Math.max(0, 1 - Math.pow(u, 7))) : 1);
+      for (let j = 0; j < w.NV; j++) {
+        const sv = j / w.nv, top = sv <= 1, v = top ? sv : 2 - sv;
+        _p.lerpVectors(_a, _b, v);
+        const h = infl * (T * (1 - v) * (1 + 2.2 * v) * (0.74 + 0.26 * cell) + 0.014 * cell * Math.pow(Math.sin(Math.PI * v), 0.7)) + 0.003 * (1 - v) * (1 - v);
+        const camber = 0.02 * infl * Math.sin(Math.PI * v);
+        const fl = wave * Math.sin(time * 34 + phase + u * 6 + v * 3) * v * (0.4 + u);
+        _p.addScaledVector(_n, (top ? h : -h * 0.8) + camber + fl);
+        if (v > 0.7) { const q = (v - 0.7) / 0.3; _p.addScaledVector(_c, -0.035 * cell * q * q); }      // scalloped trailing edge
+        const k = (i * w.NV + j) * 3;
+        pos[k] = _p.x; pos[k + 1] = _p.y; pos[k + 2] = _p.z;
+      }
     }
     w.g.attributes.position.needsUpdate = true;
     w.g.computeVertexNormals();
+    if (!w.uvDone) {                                                           // print coordinates from the first (flying) pose
+      const uv = w.g.attributes.uv.array;
+      for (let k = 0; k < pos.length / 3; k++) { uv[k * 2] = pos[k * 3] * UVK + 0.5; uv[k * 2 + 1] = pos[k * 3 + 2] * UVK + 0.62; }
+      w.g.attributes.uv.needsUpdate = true; w.uvDone = true;
+    }
   }
-  const _a0 = new THREE.Vector3(), _a1 = new THREE.Vector3(), _b0 = new THREE.Vector3(), _b1 = new THREE.Vector3();
-  function pose(sweep, legSpread, turn, flutter, standing, t) {
+  const toModel = (node, v) => { for (let n = node; n !== model; n = n.parent) v.applyMatrix4(n.matrix); return v; };
+  const lead = [V(), V(), V()], legLead = [V(), V()], _k = V(), _wt = V(), _b0 = V(), _b1 = V();
+  function wings(infl, flutter) {
+    for (const a of arms) { a.sh.updateMatrix(); a.el.updateMatrix(); }
+    for (const l of legs) { l.hip.updateMatrix(); l.knee.updateMatrix(); l.ankle.updateMatrix(); }
+    for (let k = 0; k < 2; k++) {
+      const a = arms[k], l = legs[k], sx = a.sx;
+      // arm wing: leading edge shoulder -> elbow -> grip, trailing edge from the shin up to the wing tip
+      lead[0].set(SH.x * sx, SH.y, SH.z);
+      toModel(a.sh, lead[1].set(UPPER * sx, 0, 0));
+      toModel(a.el, lead[2].set((FORE + 0.075) * sx, 0, 0));
+      toModel(l.knee, _k.set(0.05 * sx, 0.005, -0.17));
+      _wt.subVectors(_k, lead[2]).normalize().multiplyScalar(0.13).add(lead[2]);
+      shapeWing(k === 0 ? wingR : wingL, lead, _k, _wt, 0.058, 0.04, true, infl, flutter, k * 1.7);
+    }
+    // leg wing: from the crotch to the ankles, between the inner sides of the legs
+    toModel(legs[0].hip, legLead[0].set(0.05, 0.004, -0.07)); toModel(legs[1].hip, legLead[1].set(-0.05, 0.004, -0.07));
+    toModel(legs[0].knee, _b0.set(0.03, 0.004, -SHIN - 0.07)); toModel(legs[1].knee, _b1.set(-0.03, 0.004, -SHIN - 0.07));
+    shapeWing(wingLeg, legLead, _b0, _b1, 0.052, 0.052, false, infl, flutter * 1.3, 3.1);
+  }
+
+  // flying (standing = false) or standing upright with the arms down; crouch 0..1 bends the knees for the push-off
+  function pose(sweep, legSpread, turn, flutter, standing, t, crouch = 0) {
     time = t;
     for (let k = 0; k < 2; k++) {
-      const sx = k === 0 ? -1 : 1;
-      const sw = standing ? -1.25 : sweep + turn * sx * 0.25;
-      arms[k].rotation.set(0, -sw * sx, standing ? 0 : (0.08 - turn * sx * 0.12) * sx);
-      legs[k].rotation.y = standing ? 0 : -legSpread * sx;   // feet apart: a V
+      const a = arms[k], l = legs[k], sx = a.sx;
+      if (standing) {
+        a.sh.rotation.set(0, 1.27 * sx, 0); a.el.rotation.set(0, 0.06 * sx, -(0.22 + 0.5 * crouch) * sx);
+        l.hip.rotation.set(-0.75 * crouch, -0.075 * sx, 0); l.knee.rotation.set(0.02 + 1.5 * crouch, 0, 0); l.ankle.rotation.set(-0.75 * crouch, -0.12 * sx, 0);
+      } else {
+        const sw = sweep + turn * sx * 0.25;
+        a.sh.rotation.set(0, -sw * sx, (0.06 - turn * sx * 0.12) * sx); a.el.rotation.set(0, 0.07 * sx, 0);
+        l.hip.rotation.set(0.03, -legSpread * sx, 0); l.knee.rotation.set(0.06, 0, 0); l.ankle.rotation.set(1.08, 0, 0);   // toes pointed
+      }
     }
-    const vis = !standing;
-    wingL.m.visible = wingR.m.visible = wingLeg.m.visible = vis;
-    if (!vis) return;
-    // points on the legs (pilot frame): hip joint, knee, ankle; outer and inner side
-    const legPt = (k, along, side) => { legs[k].updateMatrix(); return new THREE.Vector3(side * 0.055, 0.02, -along).applyMatrix4(legs[k].matrix); };
-    for (let k = 0; k < 2; k++) {
-      const sx = k === 0 ? -1 : 1;
-      arms[k].updateMatrix();
-      // arm wing: wrist -> shoulder along the arm, closed along the body and the outside of the leg down to the knee
-      _a0.set(0.17 * sx, 0.01, 0.3);
-      _a1.set(0.7 * sx, 0, 0).applyMatrix4(arms[k].matrix);
-      _b0.copy(legPt(k, 0.02, 0.3 * sx)).setY(0.02);
-      _b1.copy(legPt(k, 0.55, 0.3 * sx)).setY(0.02);
-      shapeWing(k === 0 ? wingR : wingL, _a0, _a1, _b0, _b1, 0.05, flutter, k * 1.7);
-    }
-    // leg wing: between the legs, from the crotch to the ankles (inner side of each leg)
-    _a0.copy(legPt(0, 0.0, 0.3)).setY(0.03); _a1.copy(legPt(1, 0.0, -0.3)).setY(0.03);
-    _b0.copy(legPt(0, 0.8, 0.3)).setY(0.02); _b1.copy(legPt(1, 0.8, -0.3)).setY(0.02);
-    shapeWing(wingLeg, _a0, _a1, _b0, _b1, -0.05, flutter * 1.3, 3.1);
+    if (standing) head.rotation.set(0, 0, 0);
+    tilt.rotation.x = standing ? 0 : -0.62;                                    // prone: look ahead
+    wings(standing ? 0.22 : 1, standing ? 0 : flutter);
   }
+  // hanging under the canopy: hands on the toggles (brake 0..1 pulls them down), legs relaxed
+  function poseCanopy(brake, turn, t) {
+    time = t;
+    for (let k = 0; k < 2; k++) {
+      const a = arms[k], l = legs[k], sx = a.sx;
+      const pull = clamp(brake + Math.max(0, -turn * sx) * 0.6, 0, 1);
+      a.sh.rotation.set(0, -lerp(1.05, -1.05, pull) * sx, -0.3 * sx); a.el.rotation.set(0, -lerp(0.5, 0.2, pull) * sx, -0.25 * sx);
+      l.hip.rotation.set(-0.3 + brake * 0.2, -0.07 * sx, 0); l.knee.rotation.set(0.5 - brake * 0.35, 0, 0); l.ankle.rotation.set(0.2, 0, 0);
+    }
+    head.rotation.set(0, 0, 0); tilt.rotation.x = 0.1;
+    wings(0.22, 0.004);
+  }
+  pose(0.08, 0.2, 0, 0, false, 0);                                             // fixes the print coordinates of the wings
   pose(0, 0, 0, 0, true, 0);
-  return { rig, pivot, model, head, pose };
+  return { rig, pivot, model, head, pose, poseCanopy };
 }
 
-// ram-air canopy: a curved row of cells in the given colours, lines down to the pilot
+// pivot height above the feet when the pilot stands or hangs upright, and where the risers meet the shoulders (rig units)
+export const STAND_Y = 2.1, SHOULDER_Y = STAND_Y + 0.42;
+
+// ram-air canopy: a curved row of airfoil cells in the given colours, lines to four risers.
+// Origin: the pilot's shoulders, so it grows and tilts around the pilot.
+// canopy.userData.settle(k): 0 = flying, 1 = collapsed on the ground behind the pilot (still on its lines)
 export function createCanopy(cols) {
-  const canopy = new THREE.Group();
-  const cells = cols.length, span = 9, R = 9;
+  const canopy = new THREE.Group(), wing = new THREE.Group();
+  const cells = cols.length, span = 9, R = 9, H = 7, w = span / cells + 0.02;
+  wing.position.y = H; canopy.add(wing);
+  // airfoil section (z forward, y up), extruded across the cell
+  const prof = [[1.7, -0.02], [1.66, 0.2], [1.45, 0.36], [1.1, 0.43], [0.5, 0.4], [-0.3, 0.27], [-1.1, 0.1], [-1.7, 0], [-1.0, -0.1], [0.2, -0.17], [1.2, -0.17], [1.6, -0.12]];
+  const pos = [], n = prof.length;
+  for (let k = 0; k < n; k++) {
+    const [z0, y0] = prof[k], [z1, y1] = prof[(k + 1) % n];
+    pos.push(-w / 2, y0, z0, w / 2, y0, z0, w / 2, y1, z1, -w / 2, y0, z0, w / 2, y1, z1, -w / 2, y1, z1);
+    for (const x of [-w / 2, w / 2]) pos.push(x, 0.1, 0, x, y0, z0, x, y1, z1);
+  }
+  const cellGeo = new THREE.BufferGeometry();
+  cellGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); cellGeo.computeVertexNormals();
   const mats = {};
   for (let i = 0; i < cells; i++) {
-    const t = (i + 0.5) / cells - 0.5;
-    const a = t * span / R;
-    const mat = mats[cols[i]] || (mats[cols[i]] = new THREE.MeshLambertMaterial({ color: cols[i], flatShading: true }));
-    const m = new THREE.Mesh(new THREE.BoxGeometry(span / cells + 0.02, 0.6, 3.4), mat);
+    const a = ((i + 0.5) / cells - 0.5) * span / R;
+    const mat = mats[cols[i]] || (mats[cols[i]] = new THREE.MeshLambertMaterial({ color: cols[i], flatShading: true, side: THREE.DoubleSide }));
+    const m = new THREE.Mesh(cellGeo, mat);
     m.position.set(Math.sin(a) * R, Math.cos(a) * R - R, 0);
     m.rotation.z = -a;
     m.castShadow = true;
-    canopy.add(m);
+    wing.add(m);
   }
-  const lineGeo = new THREE.BufferGeometry();
-  const lp = [];
+  // lines: from points on the wing (wing frame) down to the top of the risers
+  const tops = [], lp = [];
   for (let i = 0; i <= cells; i++) {
     const t = i / cells - 0.5, a = t * span / R;
-    for (const zz of [-1.4, 1.4]) lp.push(Math.sin(a) * R, Math.cos(a) * R - R - 0.3, zz, 0, -5.6, 0);
+    for (const s of t < -0.01 ? [-1] : t > 0.01 ? [1] : [-1, 1])
+      for (const zz of [-1, 1]) { tops.push(Math.sin(a) * R, Math.cos(a) * R - R - 0.15, zz * 1.25); lp.push(0, 0, 0, s * 0.33, 0.9, zz * 0.09); }
   }
+  const lineGeo = new THREE.BufferGeometry();
   lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
-  canopy.add(new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ color: '#333333' })));
-  canopy.position.y = 9.5;
+  const lines = new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ color: '#2c2c30' }));
+  lines.frustumCulled = false;
+  canopy.add(lines);
+  const riserMat = new THREE.MeshLambertMaterial({ color: '#17181b' });
+  for (const s of [-1, 1]) for (const zz of [-1, 1]) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.92, 0.025), riserMat);
+    m.position.set(s * 0.315, 0.45, zz * 0.05); m.rotation.set(zz * 0.045, 0, -s * 0.035);
+    canopy.add(m);
+  }
+  let last = -1;
+  canopy.userData.settle = k => {
+    if (k === last) return; last = k;
+    wing.rotation.x = 1.72 * k; wing.scale.y = lerp(1, 0.4, k);
+    const c = Math.cos(wing.rotation.x), sn = Math.sin(wing.rotation.x), arr = lineGeo.attributes.position.array;
+    for (let i = 0; i < tops.length / 3; i++) {
+      const y = tops[i * 3 + 1] * wing.scale.y, z = tops[i * 3 + 2];
+      arr[i * 6] = tops[i * 3]; arr[i * 6 + 1] = H + y * c - z * sn; arr[i * 6 + 2] = y * sn + z * c;
+    }
+    lineGeo.attributes.position.needsUpdate = true;
+  };
+  canopy.userData.settle(0);
+  canopy.position.y = SHOULDER_Y;
   canopy.visible = false;
   return canopy;
 }

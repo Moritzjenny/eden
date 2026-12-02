@@ -1,6 +1,6 @@
 import * as THREE from './vendor/three.module.min.js';
 import { clamp, lerp, smooth } from './util.js';
-import { createFlier, createCanopy } from './flier.js';
+import { createFlier, createCanopy, STAND_Y, SHOULDER_Y } from './flier.js';
 import { aeroStep } from './aero.js';
 import { pitchFor } from './parcours.js';
 
@@ -220,7 +220,7 @@ export function buildRace(W, PC, scene) {
     f.rig.position.set(b.x0, W.groundH(b.x0, -1.2), -1.2);
     f.rig.rotation.set(0, 0, 0);
     f.pivot.rotation.set(-Math.PI / 2, 0, 0);
-    f.pivot.position.set(0, 2.6, 0);
+    f.pivot.position.set(0, STAND_Y, 0);
     f.model.rotation.set(0, 0, 0);
     f.pose(0, 0, 0, 0, true, 0);
     b.canopy.visible = false;
@@ -278,7 +278,7 @@ export function buildRace(W, PC, scene) {
         if (a.m === 0) {
           // wingsuit
           b.canopy.visible = false;
-          f.pivot.position.y = lerp(2.6, 0, clamp(t / 0.4, 0, 1));
+          f.pivot.position.y = lerp(STAND_Y, 0, clamp(t / 0.4, 0, 1));
           f.pivot.rotation.x = -(a.g + 0.08);
           f.pivot.rotation.z = a.b;
           f.model.rotation.z = Math.sin(time * 2.1 + b.x0) * 0.03;
@@ -289,13 +289,14 @@ export function buildRace(W, PC, scene) {
           b.canopy.visible = true;
           f.pivot.rotation.x = lerp(-(a.g + 0.08), tl > 0 ? -Math.PI / 2 : -Math.PI / 2 + 0.15, smooth(0, 0.6, ct));
           f.pivot.rotation.z = tl > 0 ? 0 : a.b;
-          f.pivot.position.y = lerp(0, 2.6, smooth(0, 0.8, ct));
+          f.pivot.position.y = lerp(0, STAND_Y, smooth(0, 0.8, ct));
           f.model.rotation.set(0, 0, 0);
-          f.pose(0, 0, 0, 0, true, time);
+          if (tl > 0) f.pose(0, 0, 0, 0, true, time); else f.poseCanopy(a.br || 0, a.b, time);
           const sl = smooth(0, 1.5, tl);
-          b.canopy.scale.set(lerp(0.05, 1, open), lerp(lerp(0.05, 1, smooth(0, 0.8, ct)), 0.15, sl), lerp(0.05, 1, open));
-          b.canopy.position.set(0, lerp(9.5, 1, smooth(0, 2, tl)), lerp(0, -5, smooth(0, 2, tl)));
-          b.canopy.rotation.set(-a.br * 0.25 * (1 - sl), 0, a.b * 0.6 * (1 - sl));
+          b.canopy.scale.set(lerp(0.05, 1, open), lerp(0.05, 1, smooth(0, 0.8, ct)), lerp(0.05, 1, open));
+          b.canopy.position.set(0, f.pivot.position.y + SHOULDER_Y - STAND_Y, 0);
+          b.canopy.userData.settle(sl);
+          b.canopy.rotation.set(lerp(-(a.br || 0) * 0.25, -1.86, sl), 0, a.b * 0.6 * (1 - sl));
         }
         if (camera) {
           updateTrail(b, t, camera);
