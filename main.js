@@ -6,7 +6,7 @@ import { aeroStep, G, AERO } from './aero.js';
 import { buildWorld, MAPS, MAP, MAP_ID } from './world.js';
 
 // ============================================================
-//  Wingsuit Eden – jump off a real mountain (Jungfrau, Piz Mezzaun), fly it, flare, pull, land in the valley.
+//  Wingsuit Eden – jump off a real mountain (Jungfrau) or out of a helicopter (Engadin), fly it, flare, pull, land in the valley.
 // ============================================================
 
 const $ = id => document.getElementById(id);
@@ -136,6 +136,7 @@ const loadEl = $('load');
 Object.assign(AERO, MAP.suit || {});
 $('mapTitle').textContent = MAP.title;
 $('mapInfo').innerHTML = MAP.info.join('<br>');
+$('goLabel').textContent = MAP.goLabel || 'Abspringen';
 $('goSub').textContent = MAP.go;
 for (const id in MAPS) {
   const b = document.createElement('button');
@@ -152,6 +153,7 @@ const W = await buildWorld({ scene, renderer, sunDir: SUN_OFF.clone().normalize(
 loadEl.style.display = 'none'; $('go').disabled = false;
 const { groundH, groundOrWater, isWater, inSea, slopeAt, forNearObs, gates, wires, fences, traffic, falls, TX, TZ, START } = W;
 const fromExit = W.fromExit;       // a point in the frame of the exit: to the side, up, ahead
+const HELI = W.heli;               // maps without a wall: the exit is the skid of a helicopter flying its round
 // adaptive quality: if the frame rate drops during the flight, step down resolution and detail
 const QUALITY = [
   { dpr: Math.min(window.devicePixelRatio || 1, 1.6), shadow: 2048 },
@@ -240,7 +242,7 @@ function updateLines(dt, speed, intensity) {
 }
 
 // ---------------- audio ----------------
-let ac = null, master, windSrc, windFilter, windGain, noiseBuf;
+let ac = null, master, windSrc, windFilter, windGain, noiseBuf, rotorGain = null;
 function initAudio() {
   if (ac) { ac.resume(); return; }
   try {
@@ -254,6 +256,21 @@ function initAudio() {
     windFilter = ac.createBiquadFilter(); windFilter.type = 'bandpass'; windFilter.frequency.value = 400; windFilter.Q.value = 0.7;
     windGain = ac.createGain(); windGain.gain.value = 0;
     windSrc.connect(windFilter); windFilter.connect(windGain); windGain.connect(master); windSrc.start();
+    if (HELI) {
+      // the helicopter: low noise chopped by the blades, and the turbine's whine
+      rotorGain = ac.createGain(); rotorGain.gain.value = 0; rotorGain.connect(master);
+      const src = ac.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+      const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 260;
+      const chop = ac.createGain(); chop.gain.value = 0.55;
+      const lfo = ac.createOscillator(); lfo.type = 'sawtooth'; lfo.frequency.value = 19.5;
+      const depth = ac.createGain(); depth.gain.value = 0.45;
+      lfo.connect(depth); depth.connect(chop.gain);
+      src.connect(lp); lp.connect(chop); chop.connect(rotorGain); src.start(); lfo.start();
+      const whine = ac.createOscillator(); whine.type = 'sawtooth'; whine.frequency.value = 640;
+      const wf = ac.createBiquadFilter(); wf.type = 'bandpass'; wf.frequency.value = 900; wf.Q.value = 2;
+      const wg = ac.createGain(); wg.gain.value = 0.035;
+      whine.connect(wf); wf.connect(wg); wg.connect(rotorGain); whine.start();
+    }
   } catch (e) { ac = null; }
 }
 function burst(dur, f0, f1, vol, type = 'bandpass') {
@@ -304,7 +321,7 @@ const release = e => { if (e.pointerId !== touchId) return; touchId = null; inX 
 canvas.addEventListener('pointerup', release);
 canvas.addEventListener('pointercancel', release);
 const keys = {};
-window.addEventListener('keydown', e => { keys[e.key] = true; if (e.key === ' ' && state === 'fly') deploy(); });
+window.addEventListener('keydown', e => { keys[e.key] = true; if (e.key === ' ' && state === 'fly') deploy(); else if (e.key === ' ' && state === 'ride') jump(); });
 window.addEventListener('keyup', e => { keys[e.key] = false; });
 function readInput() {
   let x = inX, y = inY;
@@ -315,13 +332,14 @@ function readInput() {
 
 // ---------------- game state ----------------
 let state = 'menu', time = 0, stateT = 0, shake = 0;
+let rideS = HELI ? HELI.home : 0, rideV = 0, exitS = null;     // the helicopter: metres along its round, its speed, where the pilot last let go
 const P = {
   pos: new THREE.Vector3(), vel: new THREE.Vector3(), V: 0, gamma: 0, h: 0, bank: 0, aoa: 0,
   brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
   score: 0, prox: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, nearIds: new Set(), lowT: 0, cause: '',
 };
 const BEST = { free: 0 };
-const BEST_KEY = { free: 'wingsuit-best-' + MAP_ID };
+const BEST_KEY = { free: 'wingsuit-best-' + (MAP.best || MAP_ID) };
 try { BEST.free = +localStorage.getItem(BEST_KEY.free) || 0; } catch (e) {}
 const showBest = () => { $('best').textContent = BEST.free ? 'Rekord: ' + BEST.free.toLocaleString('de-CH') : ''; };
 showBest();
@@ -334,7 +352,8 @@ function resetPlayer() {
   Object.assign(P, { armed: false, apFlare: false, stall: false, cl: 0.5, gam: 0, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
     score: 0, prox: 0, proxScore: 0, mult: 1, highT: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '', pin: 0, slideBonus: 0 });
   P.nearIds = new Set();
-  fromExit(P.pos, 0, 0, -1.2); P.vel.set(0, 0, 0); P.h = START.h;
+  if (HELI) { HELI.set(rideS, rideV); W.syncExit(); P.pos.set(START.x, START.y, START.z); } else fromExit(P.pos, 0, 0, -1.2);
+  P.vel.set(0, 0, 0); P.h = START.h;
   canopy.visible = false; canopy.scale.setScalar(1); canopy.position.set(0, SHOULDER_Y, 0); canopy.rotation.set(0, 0, 0); canopy.userData.k = 0; canopy.userData.settle(0);
   pivot.rotation.set(-Math.PI / 2, 0, 0);    // standing
   model.position.set(0, 0, 0);
@@ -343,20 +362,43 @@ function resetPlayer() {
 }
 resetPlayer();
 
-function jump() {
+// With a helicopter the flight starts on its skid: it flies its round and the pilot lets go when he likes.
+// s: where on the round to board (metres); without it the machine starts from its hover before the first summit
+const jumpBtn = $('jumpBtn'), skipBtn = $('skipBtn');
+const rideUi = on => { jumpBtn.style.display = skipBtn.style.display = on ? 'block' : 'none'; };
+function board(s) {
   initAudio();
+  if (s === undefined) { rideS = HELI.home; rideV = 0; } else { rideS = s; rideV = HELI.speed; }
   resetPlayer();
   stopReplay(); paused = false; REC.length = 0; EVENTS.length = 0;
+  state = 'ride'; stateT = 0;
+  $('menu').classList.add('hidden'); $('end').classList.add('hidden');
+  hud.style.display = 'block'; chuteBtn.style.display = 'none'; hint(''); rideUi(true);
+  camState.init = s === undefined ? camState.init : false; camState.h = undefined;
+}
+function jump() {
+  initAudio();
+  if (HELI) {
+    if (state !== 'ride') return board(exitS === null ? undefined : exitS - HELI.speed * 5);   // again: five seconds before the last exit
+    rideUi(false);
+  } else {
+    resetPlayer();
+    stopReplay(); paused = false; REC.length = 0; EVENTS.length = 0;
+    camState.init = false;
+  }
   state = 'exit'; stateT = 0;
   $('menu').classList.add('hidden'); $('end').classList.add('hidden');
   hud.style.display = 'block';
-  camState.init = false; camState.h = undefined;
+  camState.h = undefined;
 }
-$('go').addEventListener('click', () => jump());
+$('go').addEventListener('click', () => (HELI ? board() : jump()));
 $('again').addEventListener('click', () => jump());
+jumpBtn.addEventListener('click', () => { if (state === 'ride') jump(); });
+// skip ahead to five seconds before the next summit
+skipBtn.addEventListener('click', () => { if (state !== 'ride') return; rideS = HELI.next(rideS + HELI.speed * 5 + 30).s - HELI.speed * 5; rideV = HELI.speed; camState.init = false; });
 $('toMenu').addEventListener('click', () => {
-  stopReplay(); resetPlayer(); state = 'menu';
-  $('end').classList.add('hidden'); $('menu').classList.remove('hidden'); hud.style.display = 'none'; camState.init = false;
+  stopReplay(); if (HELI) { rideS = HELI.home; rideV = 0; } resetPlayer(); state = 'menu';
+  $('end').classList.add('hidden'); $('menu').classList.remove('hidden'); hud.style.display = 'none'; camState.init = false; rideUi(false);
 });
 chuteBtn.addEventListener('click', () => deploy());
 
@@ -416,7 +458,7 @@ function showEnd(landed) {
   if (rec) { BEST[MODE] = total; try { localStorage.setItem(BEST_KEY[MODE], total); } catch (e) {} }
   $('endTitle').textContent = landed ? (rec && total > 0 ? 'NEUER REKORD!' : 'GELANDET!') : 'CRASH!';
   const row = (a, b) => `<div class="row"><span>${a}</span><span>${b}</span></div>`;
-  const drop = `${Math.round(START.y - P.pos.y).toLocaleString('de-CH')} m`;
+  const drop = `${Math.round(P.exitY - P.pos.y).toLocaleString('de-CH')} m`;
   const dist = Math.hypot(P.pos.x - TX, P.pos.z - TZ);
   $('res').innerHTML = landed ? [
     row('Flugzeit', P.flightT.toFixed(1) + ' s'),
@@ -503,7 +545,7 @@ function autopilot() {
   }
   return { roll, pitch };
 }
-const AP_AGL = +(params.get('agl') || 70);
+const AP_AGL = +(params.get('agl') || 70), RIDE_T = +(params.get('ride') || 1.5);
 
 function flyStep(dt, inp) {
   P.pin = lerp(P.pin || 0, inp.pitch, Math.min(1, dt * 6));
@@ -539,13 +581,34 @@ function step(dt) {
   stateT += dt;
   const inp = AUTO ? autopilot() : readInput();
 
+  if (HELI && !replay.active) {
+    // the helicopter flies its round whatever the pilot does; in the menu it waits in a hover
+    if (state === 'menu') { rideS = HELI.home; rideV = 0; }
+    else { rideV = Math.min(HELI.speed, rideV + HELI.speed * dt / 2.5); rideS += rideV * dt; }
+    HELI.set(rideS, rideV, state === 'menu' ? 0 : (1 - rideV / HELI.speed) * 0.3);
+    W.syncExit();
+    if (state === 'menu' || state === 'ride' || state === 'exit') { P.pos.set(START.x, START.y, START.z); P.h = START.h; P.V = rideV; }
+  }
+  if (state === 'ride') {
+    if (AUTO && stateT > RIDE_T) jump();
+    return;
+  }
   if (state === 'exit') {
     // little crouch then push off
     pivot.position.y = STAND_Y - Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) * 0.35;
     if (stateT > 0.4) {
       state = 'fly'; stateT = 0;
-      P.V = 9; P.gamma = P.gam = 0.2; P.cl = 0.5; P.h = START.h;
-      fromExit(P.pos, 0, 0.6, 0.4);
+      if (HELI) {
+        // letting go of the skid: the pilot keeps the machine's speed and drops away from its side
+        HELI.door(P.pos, 1.2, -0.7);
+        P.V = Math.max(9, rideV); P.gamma = P.gam = HELI.climb - 0.08; P.cl = 0.5; P.h = HELI.h;
+        exitS = rideS;
+      } else {
+        P.V = 9; P.gamma = P.gam = 0.2; P.cl = 0.5; P.h = START.h;
+        fromExit(P.pos, 0, 0.6, 0.4);
+      }
+      P.exitY = P.pos.y;
+      rig.rotation.set(0, P.h, 0);
       sfx.whoosh();
     }
     return;
@@ -712,6 +775,8 @@ function step(dt) {
 function updateFlierVisual(dt) {
   rig.position.copy(P.pos);
   rig.rotation.y = P.h;
+  // on the skid the pilot leans with the machine, looking out of its side; letting go he turns into the wind
+  if (HELI && (state === 'menu' || state === 'ride' || state === 'exit')) HELI.seat(rig, state === 'exit' ? 1 - smooth(0, 0.4, stateT) : 1);
   pivot.rotation.order = 'YXZ';
   if (state === 'fly' || state === 'slide' || (state === 'crashed' && P.canopyT === 0)) {
     const sliding = state === 'slide';
@@ -758,7 +823,10 @@ let camOverride = null;
 function updateCamera(dt) {
   if (camOverride) { camera.position.set(...camOverride[0]); camera.lookAt(...camOverride[1]); camera.fov = 60; camera.updateProjectionMatrix(); camera.userData.sky.position.copy(camera.position); return; }
   let want, look, k = 5;
-  if (state === 'menu' || state === 'exit') {
+  if (HELI && (state === 'ride' || state === 'exit')) {
+    W.rideCam(_v, _w); want = _v; look = _w;
+    k = 16;
+  } else if (state === 'menu' || state === 'exit') {
     const a = Math.sin(time * 0.15) * 0.5;
     W.menuCam(a, _v, _w); want = _v; look = _w;
     k = 3;
@@ -836,7 +904,11 @@ function updateHud(dt) {
   navI.style.transform = `rotate(${-bearing}rad)`;
   const d = Math.hypot(dx, dz);
   const ds = d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m';
-  navS.textContent = `Landeplatz ${ds} · ${Math.round(P.pos.y).toLocaleString('de-CH')} m ü. M.`;
+  if (state === 'ride') {
+    const pk = HELI.next(rideS);
+    navS.textContent = `Landeplatz ${ds} · ▲ ${pk.name} in ${Math.round(pk.d / HELI.speed)} s`;
+    skipBtn.textContent = '⏭ ' + HELI.next(rideS + HELI.speed * 5 + 30).name;
+  } else navS.textContent = `Landeplatz ${ds} · ${Math.round(P.pos.y).toLocaleString('de-CH')} m ü. M.`;
   vign.style.opacity = (state === 'fly' ? clamp((10 - agl) / 9, 0, 1) * 0.6 : 0).toFixed(2);
 }
 
@@ -892,6 +964,7 @@ function buildClips(crashed) {
   picked.sort((a, b) => a.t - b.t);
   const clips = picked.map(c => ({ key: c.t, start: Math.max(REC[0].t, c.t - 3.2), end: Math.min(tEnd, c.t + 2.6), label: c.label, speed: 1 }));
   if (crashed) clips.push({ key: tEnd, start: Math.max(REC[0].t, tEnd - 4), end: tEnd, label: 'CRASH: ' + P.cause, speed: 1, crash: true });
+  if (HELI && tEnd - REC[0].t > 9) clips.unshift({ key: REC[0].t + 1.5, start: REC[0].t, end: REC[0].t + 5, label: 'Absprung aus dem Heli', speed: 1 });   // the montage opens with letting go of the skid
   let prev = '';
   for (const c of clips) {
     c.mode = pick(CAM_MODES.filter(m => m !== prev)); prev = c.mode;
@@ -1026,6 +1099,7 @@ function replayUpdate(dt) {
   }
   const a = sampleAt(replay.t, replay.cur);
   applyPose(a);
+  if (HELI) HELI.set(exitS + HELI.speed * replay.t);          // the helicopter where it was at that moment
   replay.pos.set(a.x, a.y, a.z);
   // camera operator: fixed tripod, pans after the pilot with a little lag, zooms to keep him framed
   camera.position.copy(replay.fixed);
@@ -1103,6 +1177,7 @@ function frame(now) {
     const v = replay.active ? (replay.cur.V || 0) * 0.7 : paused ? 0 : state === 'fly' ? P.V : state === 'canopy' ? P.V * 0.6 : 0;
     windFilter.frequency.setTargetAtTime(250 + v * 18, t, 0.1);
     windGain.gain.setTargetAtTime(Math.min(0.9, v * 0.008 + flyIntensity * 0.35), t, 0.1);
+    if (rotorGain) { const d = camera.position.distanceTo(HELI.group.position); rotorGain.gain.setTargetAtTime(state === 'menu' ? 0 : 0.5 / (1 + d * d / 3600), t, 0.15); }
   }
 
   sun.position.copy(rig.position).add(SUN_OFF);

@@ -2,6 +2,7 @@ import * as THREE from './vendor/three.module.min.js';
 import { loadTerrain } from './terrain.js';
 import { buildForest } from './forest.js';
 import { loadBuildings } from './buildings.js';
+import { createHeli } from './heli.js';
 
 // ============================================================
 //  The world: a real piece of the Alps (swisstopo elevation + aerial photos), the trees and houses
@@ -9,7 +10,8 @@ import { loadBuildings } from './buildings.js';
 // ============================================================
 
 // exit / lz: a named spot of the map's meta.json or [x, z]; turn: board heading relative to the line to the
-// landing field; ledge: length of a rock spur built out from the slope where the mountain has no wall to jump off
+// landing field; ledge: length of a rock spur built out from the slope where the mountain has no wall to jump off;
+// heli: instead of an exit on the mountain, a helicopter flying a round ([x, altitude, z], closed) over the named summits
 export const MAPS = {
   jungfrau: {
     title: 'JUNGFRAU · LAUTERBRUNNEN', short: 'Jungfrau', data: 'data/jungfrau/', exit: 'jungfrau', lz: 'lz_tal', turn: -0.35, ledge: 0,
@@ -18,14 +20,20 @@ export const MAPS = {
     info: ['🏔️ Absprung auf 4056 m an der Jungfrau, 3250 Höhenmeter bis ins Lauterbrunnental', '🪂 Am Ende: Flare &amp; Schirm auf die Wiese im Talboden (Lichtsäule)'],
   },
   engadin: {
-    title: 'ENGADIN · PIZ MEZZAUN', short: 'Engadin', data: 'data/engadin/', exit: [436, 3630], lz: [1965, -745], turn: 0, ledge: 26,
+    title: 'ENGADIN · ZUOZ', short: 'Engadin', data: 'data/engadin/', lz: [-120, 700], best: 'engadin-heli',
+    heli: {
+      speed: 68,
+      path: [[412, 3230, 3626], [1800, 3310, 3590], [3207, 3420, 3720], [3880, 3420, 3480], [4080, 3390, 2980], [3860, 3340, 2560], [3493, 3300, 2414],
+        [2300, 3220, 2000], [1000, 3180, 2060], [200, 3180, 2330], [-380, 3185, 2800], [-430, 3200, 3280], [-60, 3215, 3570]],
+      peaks: [['Piz Mezzaun', 412, 3626], ['Piz Uter', 3207, 3720], ['Piz Arpiglia', 3493, 2414]],
+    },
     treeLine: 2380, leafy: 0.06, houses: 'engadin',
     // San Luzi on the square of Zuoz with its slender tower, the chapel San Bastiaun, the church of S-chanf
     churches: [{ nave: [13.4, 49.6], tower: [24, 40], h: 52 }, { nave: [-46.8, 297.9], turret: 1 }, { nave: [1791.4, -998.5], tower: [1805, -1013], h: 40 }],
-    // a real suit (2.5:1) comes down in the valley before Zuoz: this map flies a suit that glides about 6:1
-    suit: { CD0: 0.0645, k: 0.1008, G0: -0.18 },
-    go: 'Über Zuoz nach S-chanf',
-    info: ['🏔️ Absprung auf 2953 m am Piz Mezzaun, an Zuoz vorbei, 1280 Höhenmeter bis S-chanf', '🪂 Das Tal ist flach: Höhe einteilen! Landung auf der Wiese vor S-chanf (Lichtsäule)'],
+    // a suit a little better than the usual one (best glide 3.6:1 instead of 2.5:1, hands off 3.3:1): the valley is wide
+    suit: { CD0: 0.10, k: 0.193, G0: -0.29 },
+    goLabel: 'Einsteigen', go: 'Heli-Runde über drei Gipfel · Ziel Zuoz',
+    info: ['🚁 Der Heli fliegt mit 245 km/h seine Runde: Piz Mezzaun → Piz Uter → Piz Arpiglia. Spring ab, wo du willst', '🪂 Landung auf der Wiese am Dorfrand von Zuoz (Lichtsäule)'],
   },
 };
 export const MAP_ID = (() => {
@@ -49,40 +57,56 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
   W.slopeAt = (x, z) => Math.hypot(groundH(x + 3, z) - groundH(x - 3, z), groundH(x, z + 3) - groundH(x, z - 3)) / 6;
 
   // the fine elevation around the exit and the landing field has to be there before anybody stands on it
-  const [ex, ez] = S[MAP.exit] || MAP.exit, [lx, lz] = S[MAP.lz] || MAP.lz;
+  const heli = W.heli = MAP.heli ? createHeli(scene, MAP.heli) : null;
+  const [ex, ez] = heli ? [heli.group.position.x, heli.group.position.z] : S[MAP.exit] || MAP.exit, [lx, lz] = S[MAP.lz] || MAP.lz;
   let asked = 0;
-  await until(() => { asked++; const a = T.requestAround(ex, ez, 1500), b = T.requestAround(lx, lz, 450); onProgress(Math.min(0.95, 0.6 + asked * 0.01)); return a && b; });
+  await until(() => { asked++; const a = T.requestAround(ex, ez, heli ? 500 : 1500), b = T.requestAround(lx, lz, 450); onProgress(Math.min(0.95, 0.6 + asked * 0.01)); return a && b; });
 
-  // ---------------- exit: a board over the edge ----------------
-  // the wall below the spot falls to the north, the valley lies north-west: the board points in between.
-  // It is anchored on the lip, where the ground starts to drop away
-  const hLZ = Math.atan2(lx - ex, lz - ez), h = hLZ + MAP.turn, fx = Math.sin(h), fz = Math.cos(h);
-  let lip = -40, topY = 0;
-  if (MAP.ledge) { lip = MAP.ledge; topY = groundH(ex, ez) + 0.4; buildLedge(scene, groundH, ex, ez, fx, fz, MAP.ledge, topY); }
-  else for (; lip < 20; lip += 0.5) if (groundH(ex + fx * (lip + 2.5), ez + fz * (lip + 2.5)) < groundH(ex + fx * lip, ez + fz * lip) - 3.5) break;
-  const bx = ex + fx * (lip - 0.5), bz = ez + fz * (lip - 0.5);
-  const deckY = (MAP.ledge ? topY : groundH(bx, bz)) + 0.35;
-  const START = W.START = { x: bx + fx * 2.2, y: deckY, z: bz + fz * 2.2, h };
-  // a point in the frame of the exit: lx to the side, ly up, lz ahead
-  W.fromExit = (v, px, py, pz) => v.set(START.x + px * fz + pz * fx, START.y + py, START.z - px * fx + pz * fz);
-  W.menuCam = (a, pos, look) => { W.fromExit(pos, Math.sin(a) * 6 - 3, 12, -Math.cos(a) * 4 - 9.5); W.fromExit(look, 0, -200, 420); };
-  {
-    const g = new THREE.Group(), wood = new THREE.MeshLambertMaterial({ color: '#9a7b55' }), steel = new THREE.MeshLambertMaterial({ color: '#59606a' });
-    const deck = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.14, 5.4), wood); deck.position.set(0, -0.07, 0.6);
-    g.add(deck);
-    for (const sx of [-0.75, 0.75]) {
-      const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.22, 5.4), steel); rail.position.set(sx, -0.25, 0.6); g.add(rail);
-      const strut = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 4.2), steel); strut.position.set(sx, -1.5, 1.4); strut.rotation.x = -0.72; g.add(strut);
+  let START;
+  if (heli) {
+    // ---------------- exit: the skid of a helicopter on its round ----------------
+    // START follows the pilot's place on the skid; the frame of the exit is the machine's heading
+    START = W.START = { x: 0, y: 0, z: 0, h: 0 };
+    const v = new THREE.Vector3();
+    W.syncExit = () => { heli.door(v); START.x = v.x; START.y = v.y; START.z = v.z; START.h = heli.h; };
+    W.syncExit();
+    W.fromExit = (o, px, py, pz) => { const fx = Math.sin(START.h), fz = Math.cos(START.h); return o.set(START.x + px * fz + pz * fx, START.y + py, START.z - px * fx + pz * fz); };
+    // menu: the machine waits in a hover, seen from below and behind (it shows against the sky, above the title); ride: from behind, looking ahead and down
+    W.menuCam = (a, pos, look) => { W.fromExit(pos, 14 + Math.sin(a) * 3, -13, -24); W.fromExit(look, -25, -17.5, 36); };
+    W.rideCam = (pos, look) => { W.fromExit(pos, 2, 7, -27); W.fromExit(look, 2, -12, 40); };
+    W.startFlag = new THREE.Object3D();
+  } else {
+    // ---------------- exit: a board over the edge ----------------
+    // the wall below the spot falls to the north, the valley lies north-west: the board points in between.
+    // It is anchored on the lip, where the ground starts to drop away
+    const hLZ = Math.atan2(lx - ex, lz - ez), h = hLZ + MAP.turn, fx = Math.sin(h), fz = Math.cos(h);
+    let lip = -40, topY = 0;
+    if (MAP.ledge) { lip = MAP.ledge; topY = groundH(ex, ez) + 0.4; buildLedge(scene, groundH, ex, ez, fx, fz, MAP.ledge, topY); }
+    else for (; lip < 20; lip += 0.5) if (groundH(ex + fx * (lip + 2.5), ez + fz * (lip + 2.5)) < groundH(ex + fx * lip, ez + fz * lip) - 3.5) break;
+    const bx = ex + fx * (lip - 0.5), bz = ez + fz * (lip - 0.5);
+    const deckY = (MAP.ledge ? topY : groundH(bx, bz)) + 0.35;
+    START = W.START = { x: bx + fx * 2.2, y: deckY, z: bz + fz * 2.2, h };
+    // a point in the frame of the exit: lx to the side, ly up, lz ahead
+    W.fromExit = (v, px, py, pz) => v.set(START.x + px * fz + pz * fx, START.y + py, START.z - px * fx + pz * fz);
+    W.menuCam = (a, pos, look) => { W.fromExit(pos, Math.sin(a) * 6 - 3, 12, -Math.cos(a) * 4 - 9.5); W.fromExit(look, 0, -200, 420); };
+    {
+      const g = new THREE.Group(), wood = new THREE.MeshLambertMaterial({ color: '#9a7b55' }), steel = new THREE.MeshLambertMaterial({ color: '#59606a' });
+      const deck = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.14, 5.4), wood); deck.position.set(0, -0.07, 0.6);
+      g.add(deck);
+      for (const sx of [-0.75, 0.75]) {
+        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.22, 5.4), steel); rail.position.set(sx, -0.25, 0.6); g.add(rail);
+        const strut = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 4.2), steel); strut.position.set(sx, -1.5, 1.4); strut.rotation.x = -0.72; g.add(strut);
+      }
+      for (const m of g.children) { m.castShadow = true; m.receiveShadow = true; }
+      g.position.set(bx, deckY, bz); g.rotation.y = h;
+      scene.add(g);
+      // a little flag beside the board
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 3.2, 6), steel); pole.position.set(bx - fz * 1.6 - fx * 2.5, (MAP.ledge ? topY : groundH(bx - fz * 1.6 - fx * 2.5, bz + fx * 1.6 - fz * 2.5)) + 1.6, bz + fx * 1.6 - fz * 2.5);
+      const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.7), new THREE.MeshLambertMaterial({ color: '#e0252b', side: THREE.DoubleSide }));
+      flag.geometry.translate(0.55, 0, 0); flag.position.set(0, 1.2, 0);
+      pole.add(flag); scene.add(pole);
+      W.startFlag = flag;
     }
-    for (const m of g.children) { m.castShadow = true; m.receiveShadow = true; }
-    g.position.set(bx, deckY, bz); g.rotation.y = h;
-    scene.add(g);
-    // a little flag beside the board
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 3.2, 6), steel); pole.position.set(bx - fz * 1.6 - fx * 2.5, (MAP.ledge ? topY : groundH(bx - fz * 1.6 - fx * 2.5, bz + fx * 1.6 - fz * 2.5)) + 1.6, bz + fx * 1.6 - fz * 2.5);
-    const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.7), new THREE.MeshLambertMaterial({ color: '#e0252b', side: THREE.DoubleSide }));
-    flag.geometry.translate(0.55, 0, 0); flag.position.set(0, 1.2, 0);
-    pole.add(flag); scene.add(pole);
-    W.startFlag = flag;
   }
 
   // ---------------- landing field ----------------
@@ -143,6 +167,7 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     const d = Math.hypot(camera.position.x - lx, camera.position.z - lz);
     W.beam.material.uniforms.uA.value = 0.34 * Math.min(1, Math.max(0, (d - 140) / 900));   // gone when you are on final
     W.sock.rotation.y = 0.6 + Math.sin(time * 0.7) * 0.25;
+    if (heli) heli.spin(dt);
   };
   // let the tiles around the exit sharpen before the first picture (the photos keep coming while you look)
   {

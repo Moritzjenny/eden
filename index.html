@@ -65,6 +65,18 @@
     display: none;
   }
   #chute:active { transform: translateY(4px); box-shadow: 0 2px 0 #b83a0c; }
+  /* on the helicopter's skid: let go, or skip ahead to the next summit */
+  #jumpBtn {
+    position: fixed; left: 50%; bottom: calc(104px + var(--sab)); transform: translateX(-50%); display: none;
+    font: inherit; font-size: 24px; font-weight: 900; letter-spacing: 2px; padding: 20px 44px; border: 0; border-radius: 44px;
+    background: #ff5a1f; color: #fff; box-shadow: 0 6px 0 #b83a0c, 0 10px 24px rgba(0,0,0,.3);
+  }
+  #jumpBtn:active { transform: translate(-50%, 4px); box-shadow: 0 2px 0 #b83a0c; }
+  #skipBtn {
+    position: fixed; left: 14px; bottom: calc(30px + var(--sab)); display: none;
+    font: inherit; font-size: 14px; font-weight: 700; padding: 10px 16px; border: 0; border-radius: 22px;
+    background: rgba(0,0,0,.34); color: #fff;
+  }
   #chute.urgent { animation: pulse .6s infinite; }
   @keyframes pulse { 50% { background: #ff2a1f; } }
 
@@ -125,6 +137,8 @@
   <button id="pauseBtn">❚❚</button>
 </div>
 <button id="chute">🪂 SCHIRM</button>
+<button id="jumpBtn">ABSPRUNG</button>
+<button id="skipBtn">⏭</button>
 <div id="stick"><div class="base"></div><div class="knob"></div></div>
 
 <div id="menu" class="screen">
@@ -138,7 +152,7 @@
     <span id="mapInfo"></span>
   </div>
   <div class="modes">
-    <button class="btn" id="go" disabled>Abspringen<small id="goSub">&nbsp;</small></button>
+    <button class="btn" id="go" disabled><span id="goLabel">Abspringen</span><small id="goSub">&nbsp;</small></button>
   </div>
   <div class="t" id="load" style="font-size:15px">Lade Karte …</div>
   <div class="t" id="best" style="font-size:14px;opacity:.9"></div>
