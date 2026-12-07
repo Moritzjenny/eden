@@ -2,6 +2,7 @@ import * as THREE from './vendor/three.module.min.js';
 import { createPost } from './post.js';
 import { createFlier, STAND_Y, SHOULDER_Y } from './flier.js';
 import { createCanopy } from './canopy.js';
+import { loadCourse, createRings, createRivals, TARGET_R } from './course.js';
 import { createSpray } from './spray.js';
 import { clamp, lerp, smooth, wrapAngle } from './util.js';
 import { aeroStep, G, AERO } from './aero.js';
@@ -182,7 +183,10 @@ function adaptQuality(dt) {
 }
 const toLocal = (o, px, pz) => { const dx = px - o.x, dz = pz - o.z; return [dx * o.c - dz * o.s, dx * o.s + dz * o.c]; };
 camera.userData.flag = W.startFlag;
-const MODE = 'free';
+// free flight, the parcours (rings) or the race (three rivals); the last two come baked with the map (course.js)
+let MODE = 'free', COURSE = null, RINGS = null, RIVALS = null;
+// in the parcours and the race a helicopter does not fly its round: it hovers where the course starts
+const hover = () => (MODE !== 'free' && COURSE && COURSE.hover) || null;
 
 // ---------------- the flier ----------------
 const SUIT = '#f4f1ea', WING = '#ff3f8e';
@@ -351,10 +355,13 @@ const P = {
 const SW = { x: 0, vx: 0, z: 0, vz: 0, bx: -Math.PI / 2, bvx: 0, bz: 0, bvz: 0 };
 const RAG_REC = [];                // the rag doll of a crash, frame by frame, for the replay
 const CRASH_T = 3.4;               // seconds the pilot tumbles before the result is shown
-const BEST = { free: 0 };
-const BEST_KEY = { free: 'wingsuit-best-' + (MAP.best || MAP_ID) };
-try { BEST.free = +localStorage.getItem(BEST_KEY.free) || 0; } catch (e) {}
-const showBest = () => { $('best').textContent = BEST.free ? 'Rekord: ' + BEST.free.toLocaleString('de-CH') : ''; };
+const BEST = { free: 0, rings: 0, race: 0 };
+const BEST_KEY = { free: 'wingsuit-best-' + (MAP.best || MAP_ID), rings: 'wingsuit-best-' + MAP_ID + '-rings', race: 'wingsuit-best-' + MAP_ID + '-race' };
+try { for (const k in BEST) BEST[k] = +localStorage.getItem(BEST_KEY[k]) || 0; } catch (e) {}
+const showBest = () => { $('best').textContent = [['Rekord', BEST.free], ['Parcours', BEST.rings], ['Rennen', BEST.race]].filter(a => a[1]).map(a => a[0] + ': ' + a[1].toLocaleString('de-CH')).join(' · '); };
+// the race: the place right now (and the one it may be changing to), the clock the rivals fly by, the result
+const RS = { place: 0, cand: 0, candT: 0, t: 0, time: 0, pen: 0, miss: 0, final: 0, dnf: false, done: false };
+const PLACE_BONUS = [3000, 2000, 1200, 600], LZ_Y = groundH(TX, TZ);
 showBest();
 
 const hud = $('hud'), toastEl = $('toast'), hintEl = $('hint'), chuteBtn = $('chute'), vign = $('vignette');
@@ -363,19 +370,25 @@ function hint(text) { if (text) { hintEl.textContent = text; hintEl.classList.ad
 
 // the canopy: bank of a normal turn and of the steepest spiral (rad), seconds of full brakes until it stalls, how fast it then comes down
 const CAN = { BANK: 0.8, SPIRAL: 1.33, STALL_T: 5, SINK: 10.5 }, CAN_EV = [];
+// the machine on its round, or in its hover at the start of a course
+function heliPose(lean = 0) { const hv = state !== 'menu' && hover(); if (hv) HELI.place(hv[0], hv[1], hv[2], hv[3]); else HELI.set(rideS, rideV, lean); W.syncExit(); }
 function resetPlayer() {
   Object.assign(P, { armed: false, apFlare: false, stall: false, cl: 0.5, gam: 0, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
     score: 0, prox: 0, proxScore: 0, mult: 1, highT: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '', pin: 0, slideBonus: 0,
     steer: 0, vSteer: 0, flail: 0, rollIn: 0, settle: 0, drop: -1.9, ended: false,
     wt: 0, wd: 0, wk: 0, wet: false, wetOff: -9, wetEv: null, wetHiss: 0, water: 0,
-    cst: 0, cstT: 0, cs: 0, cb: 0, cbLim: CAN.BANK, spT: 0, inSpiral: false, surge: 0, omega: 0, gload: 1, flapT: 0, camH: undefined });
+    cst: 0, cstT: 0, cs: 0, cb: 0, cbLim: CAN.BANK, spT: 0, inSpiral: false, surge: 0, omega: 0, gload: 1, flapT: 0, camH: undefined,
+    ringPts: 0, ringsEnd: false, raceBonus: 0 });
+  if (RINGS) { RINGS.reset(); RINGS.show(MODE === 'rings'); }
+  if (RIVALS) RIVALS.show(MODE === 'race');
+  Object.assign(RS, { place: 0, cand: 0, candT: 0, t: 0, time: 0, pen: 0, miss: 0, final: 0, dnf: false, done: false });
   CAN_EV.length = 0;
   spray.clear();
   Object.assign(SW, { x: 0, vx: 0, z: 0, vz: 0, bx: -Math.PI / 2, bvx: 0, bz: 0, bvz: 0 });
   flier.ragdoll.sim.stop(); RAG_REC.length = 0;
   P.nearIds = new Set();
   for (const g of gates) g.done = false;
-  if (HELI) { HELI.set(rideS, rideV); W.syncExit(); P.pos.set(START.x, START.y, START.z); } else fromExit(P.pos, 0, 0, -1.2);
+  if (HELI) { heliPose(); P.pos.set(START.x, START.y, START.z); } else fromExit(P.pos, 0, 0, -1.2);
   P.vel.set(0, 0, 0); P.h = START.h;
   canopy.visible = false; canopy.position.set(0, SHOULDER_Y, 0);
   pivot.rotation.set(-Math.PI / 2, 0, 0);    // standing
@@ -388,16 +401,17 @@ resetPlayer();
 // With a helicopter the flight starts on its skid: it flies its round and the pilot lets go when he likes.
 // s: where on the round to board (metres); without it the machine starts from its hover before the first summit
 const jumpBtn = $('jumpBtn'), skipBtn = $('skipBtn');
-const rideUi = on => { jumpBtn.style.display = skipBtn.style.display = on ? 'block' : 'none'; };
+const rideUi = on => { jumpBtn.style.display = on ? 'block' : 'none'; skipBtn.style.display = on && !hover() ? 'block' : 'none'; };
 function board(s) {
   initAudio();
+  if (hover()) s = undefined;
   if (s === undefined) { rideS = HELI.home; rideV = 0; } else { rideS = s; rideV = HELI.speed; }
+  state = 'ride'; stateT = 0;
   resetPlayer();
   stopReplay(); paused = false; REC.length = 0; EVENTS.length = 0;
-  state = 'ride'; stateT = 0;
   $('menu').classList.add('hidden'); $('end').classList.add('hidden');
   hud.style.display = 'block'; chuteBtn.style.display = 'none'; hint(''); rideUi(true);
-  camState.init = s === undefined ? camState.init : false; camState.h = undefined;
+  camState.init = s === undefined && !hover() ? camState.init : false; camState.h = undefined;
 }
 function jump() {
   initAudio();
@@ -414,13 +428,23 @@ function jump() {
   hud.style.display = 'block';
   camState.h = undefined;
 }
-$('go').addEventListener('click', () => (HELI ? board() : jump()));
+const startMode = m => { MODE = m; if (HELI) board(); else jump(); };
+$('go').addEventListener('click', () => startMode('free'));
+$('goRings').addEventListener('click', () => startMode('rings'));
+$('goRace').addEventListener('click', () => startMode('race'));
+loadCourse(MAP.data + 'course.json').then(c => {
+  COURSE = c; RINGS = createRings(scene, c.rings); RIVALS = createRivals(scene, c.bots, { heli: HELI, groundH });
+  $('goRings').disabled = $('goRace').disabled = false;
+  $('goRings').querySelector('small').textContent = c.rings.length + ' Ringe am Fels';
+  const m = params.get('mode');
+  if (AUTO && (m === 'rings' || m === 'race')) startMode(m);
+}).catch(() => {});
 $('again').addEventListener('click', () => jump());
 jumpBtn.addEventListener('click', () => { if (state === 'ride') jump(); });
 // skip ahead to five seconds before the next summit
 skipBtn.addEventListener('click', () => { if (state !== 'ride') return; rideS = HELI.next(rideS + HELI.speed * 5 + 30).s - HELI.speed * 5; rideV = HELI.speed; camState.init = false; });
 $('toMenu').addEventListener('click', () => {
-  stopReplay(); if (HELI) { rideS = HELI.home; rideV = 0; } resetPlayer(); state = 'menu';
+  stopReplay(); MODE = 'free'; if (HELI) { rideS = HELI.home; rideV = 0; } state = 'menu'; resetPlayer();
   $('end').classList.add('hidden'); $('menu').classList.remove('hidden'); hud.style.display = 'none'; camState.init = false; rideUi(false);
 });
 chuteBtn.addEventListener('click', () => deploy());
@@ -488,6 +512,7 @@ function land(quality, onObstacle, slide = false) {
   // the wing falls back behind the pilot: lean it so that it comes to lie on the ground there
   P.drop = dropFor(P.pos.x, P.pos.y + SHOULDER_Y, P.pos.z, P.h);
   P.ended = false;                      // the result comes up 2.4 s later (see step)
+  if (MODE === 'race') raceFinish(true);
   if (slide) { toast('BAUCHLANDUNG GESCHAFFT! 🤘'); sfx.win(); return; }
   const dist = lzDist();
   P.target = Math.round(Math.max(0, 1000 - dist * 12));
@@ -497,11 +522,44 @@ function land(quality, onObstacle, slide = false) {
   else if (quality === 2) { toast('Sanfte Landung!'); sfx.ding(); }
   else if (quality === 0) toast('Autsch, harte Landung!');
   else toast('Gelandet!');
+  if (MODE === 'race' && !onObstacle) { toast(RS.dnf ? 'Landeplatz verfehlt!' : RS.place === 1 ? 'SIEG! 🏆' : `Im Ziel: Platz ${RS.place}`); if (RS.place === 1 && !RS.dnf) sfx.win(); }
   for (let i = 0; i < 24; i++) spawn(P.pos.x, P.pos.y + 0.3, P.pos.z, sr(-4, 4), sr(1, 4), sr(-4, 4), sr(0.6, 1.2), sr(0.2, 0.5), '#b9a77a', -6);
 }
 
+// ---- the parcours: the flight of this step against the rings
+function ringStep(px, py, pz) {
+  for (const e of RINGS.check(px, py, pz, P.pos.x, P.pos.y, P.pos.z)) {
+    if (e.type === 'hit') { P.ringPts += e.pts; toast(`${e.centre ? 'MITTE! ' : ''}RING ${RINGS.hits}/${RINGS.n} +${e.pts}${e.mult > 1 ? ' ×' + e.mult : ''}`); toastCool = 0.7; sfx.ding(); }
+    else if (toastCool <= 0) toast('Ring verpasst');
+  }
+  if (RINGS.done && !P.ringsEnd) { P.ringsEnd = true; if (RINGS.hits === RINGS.n) { P.ringPts += 1500; toast('ALLE RINGE! +1500'); sfx.win(); } }
+}
+// ---- the race: how far a pilot still has to go (under the canopy also the height that has to come down), the place right now
+const raceRem = (x, y, z, can) => { const d = Math.hypot(x - TX, z - TZ); return can ? Math.max(d, (y - LZ_Y) * 2.9) : d; };
+const _ra = {};
+function raceStep(dt) {
+  const mine = raceRem(P.pos.x, P.pos.y, P.pos.z, state === 'canopy');
+  let place = 1;
+  for (let k = 0; k < RIVALS.n; k++) { const a = RIVALS.at(k, P.flightT, _ra); if (a.landed || raceRem(a.x, a.y, a.z, a.canopy) < mine) place++; }
+  if (!RS.place || P.flightT < 8) { RS.place = place; return; }
+  if (place === RS.place) { RS.candT = 0; return; }
+  if (place !== RS.cand) { RS.cand = place; RS.candT = 0; }
+  RS.candT += dt;
+  if (RS.candT < 0.8) return;
+  if (place < RS.place) { toast(`ÜBERHOLT! Platz ${place}`); sfx.ding(); } else toast(`Überholt – Platz ${place}`);
+  RS.place = place; RS.candT = 0;
+}
+// touchdown (or the end of the flight): the time, the penalty for landing beside the circle, the place
+function raceFinish(landed) {
+  if (RS.done) return;
+  RS.done = true; RS.time = P.flightT; RS.miss = Math.hypot(P.pos.x - TX, P.pos.z - TZ);
+  RS.dnf = !landed || RS.miss > 150; RS.pen = RS.dnf ? 0 : Math.max(0, RS.miss - TARGET_R) / 5; RS.final = RS.time + RS.pen;
+  RS.place = RS.dnf ? COURSE.bots.length + 1 : 1 + COURSE.bots.filter(b => b.T < RS.final).length;
+  P.raceBonus = RS.dnf ? 0 : PLACE_BONUS[RS.place - 1] || 0;
+}
+
 function totalScore() {
-  return Math.round(P.dist / 2 + P.proxScore + P.knapp + P.water + P.flare + P.open + P.land + P.target + P.slideBonus);
+  return Math.round(P.dist / 2 + P.proxScore + P.knapp + P.water + P.flare + P.open + P.land + P.target + P.slideBonus + P.ringPts + P.raceBonus);
 }
 
 function showEnd(landed) {
@@ -510,11 +568,24 @@ function showEnd(landed) {
   const total = landed ? totalScore() : 0;
   const rec = total > BEST[MODE];
   if (rec) { BEST[MODE] = total; try { localStorage.setItem(BEST_KEY[MODE], total); } catch (e) {} }
-  $('endTitle').textContent = landed ? (rec && total > 0 ? 'NEUER REKORD!' : 'GELANDET!') : 'CRASH!';
+  if (MODE === 'race') raceFinish(false);
+  $('endTitle').textContent = !landed ? 'CRASH!' : MODE === 'race' ? (RS.dnf ? 'ZIEL VERFEHLT' : RS.place === 1 ? 'SIEG! 🏆' : 'PLATZ ' + RS.place) : rec && total > 0 ? 'NEUER REKORD!' : 'GELANDET!';
   const row = (a, b) => `<div class="row"><span>${a}</span><span>${b}</span></div>`;
+  // the race: who came down when
+  let raceRows = '';
+  if (MODE === 'race') {
+    const L = COURSE.bots.map(b => ({ n: b.name, T: b.T, c: b.tint }));
+    if (!RS.dnf) L.push({ n: 'Du', T: RS.final, me: true });
+    L.sort((a, b) => a.T - b.T);
+    if (RS.dnf) L.push({ n: 'Du', T: null, me: true });
+    raceRows = L.map((e, i) => `<div class="row${e.me ? ' me' : ''}"><span>${i + 1}. <b style="color:${e.c || '#fff'}">${e.n}</b></span><span>${e.T === null ? '–' : e.T.toFixed(1) + ' s'}</span></div>`).join('')
+      + (RS.pen > 0.05 ? row(`Zeitstrafe (${Math.round(RS.miss)} m neben dem Kreis)`, '+' + RS.pen.toFixed(1) + ' s') : '') + '<div class="row sep"></div>';
+  }
   const drop = `${Math.round(P.exitY - P.pos.y).toLocaleString('de-CH')} m`;
   const dist = lzDist();
-  $('res').innerHTML = landed ? [
+  $('res').innerHTML = raceRows + (landed ? [
+    MODE === 'race' ? row('Platz-Bonus', P.raceBonus) : '',
+    MODE === 'rings' ? row(`Ringe ${RINGS.hits}/${RINGS.n}${RINGS.hits === RINGS.n ? ' · alle!' : ''}`, P.ringPts) : '',
     row('Flugzeit', P.flightT.toFixed(1) + ' s'),
     row('Höhenmeter', drop),
     row('Strecke', Math.round(P.dist) + ' m → ' + Math.round(P.dist / 2)),
@@ -529,13 +600,14 @@ function showEnd(landed) {
     row(`Ziel (${Math.round(dist)} m)`, P.target),
     `<div class="row tot"><span>Total</span><span>${total}</span></div>`,
   ].join('') : [
+    MODE === 'rings' ? row('Ringe', `${RINGS.hits}/${RINGS.n}`) : '',
     row('Ursache', P.cause),
     row('Flugzeit', P.flightT.toFixed(1) + ' s'),
     row('Höhenmeter', drop),
     row('Strecke', Math.round(P.dist) + ' m'),
     row('Max. Speed', Math.round(P.maxV * 3.6) + ' km/h'),
     `<div class="row tot"><span>Total</span><span>0</span></div>`,
-  ].join('');
+  ].join(''));
   $('end').classList.remove('hidden');
   showBest();
 }
@@ -562,6 +634,19 @@ function segCross(ax, az, bx, bz, cx, cz, dx, dz) {
 // ---------------- flight physics ----------------
 function autopilot() {
   // used for testing (?auto): glide to the landing field, steer round what is in the way, circle off spare height, flare & deploy
+  if (MODE === 'rings' && RINGS && !RINGS.done && state === 'fly') {
+    // the test pilot of the parcours: along the line from ring to ring, steering at a point ahead on it and holding its height
+    // (as the pilot who laid the course did: no flatter than the suit can hold at its speed, clear of what lies ahead)
+    const R = RINGS.rings, i = RINGS.next, A = i ? R[i - 1] : { x: P.pos.x, y: P.pos.y, z: P.pos.z }, B = R[i], C = R[i + 1] || B;
+    const abx = B.x - A.x, abz = B.z - A.z, L = Math.hypot(abx, abz) || 1, u = clamp(((P.pos.x - A.x) * abx + (P.pos.z - A.z) * abz) / L, 0, L), bc = Math.hypot(C.x - B.x, C.z - B.z) || 1;
+    const at = d => { if (d <= L) return [A.x + abx * d / L, A.y + (B.y - A.y) * d / L, A.z + abz * d / L]; const e = Math.min(1.5, (d - L) / bc); return [B.x + (C.x - B.x) * e, B.y + (C.y - B.y) * e, B.z + (C.z - B.z) * e]; };
+    const la = Math.max(25, P.V), p = at(u + Math.max(45, P.V * 0.9)), w = at(u + la), GBG = -Math.atan(2 * Math.sqrt(AERO.CD0 * AERO.k));
+    let gam = Math.atan2(w[1] - P.pos.y, la);
+    gam = Math.max(gam, P.gam - 0.07); gam = Math.min(gam, GBG + (P.V - 51) * 0.03); if (P.V < 42) gam = Math.min(gam, GBG - 0.07);
+    for (const tt of [0, 0.15, 0.4, 0.8, 1.3, 1.9, 2.6]) { const d = tt * P.V; gam = Math.max(gam, Math.atan2(groundOrWater(P.pos.x + Math.sin(P.h) * d, P.pos.z + Math.cos(P.h) * d) + 12 - P.pos.y, Math.max(d, 12))); }
+    const x = gam - (AERO.G0 - 0.35 * (1 - smooth(40, 58, P.V)));
+    return { roll: clamp(-wrapAngle(Math.atan2(p[0] - P.pos.x, p[2] - P.pos.z) - P.h) * 2.6, -1, 1), pitch: P.armed ? clamp(x >= 0 ? x / 0.9 : x / 0.6, -1, 1) : 0 };
+  }
   const dT = Math.hypot(P.pos.x - TX, P.pos.z - TZ), hT = P.pos.y - groundH(TX, TZ);
   let desired = Math.atan2(TX - P.pos.x, TZ - P.pos.z);
   const sink = Math.tan(-AERO.G0);                                  // hands-off descent per metre flown
@@ -707,10 +792,9 @@ function step(dt) {
 
   if (HELI && !replay.active) {
     // the helicopter flies its round whatever the pilot does; in the menu it waits in a hover
-    if (state === 'menu') { rideS = HELI.home; rideV = 0; }
+    if (state === 'menu' || hover()) { rideS = HELI.home; rideV = 0; }
     else { rideV = Math.min(HELI.speed, rideV + HELI.speed * dt / 2.5); rideS += rideV * dt; }
-    HELI.set(rideS, rideV, state === 'menu' ? 0 : (1 - rideV / HELI.speed) * 0.3);
-    W.syncExit();
+    heliPose(state === 'menu' ? 0 : (1 - rideV / HELI.speed) * 0.3);
     if (state === 'menu' || state === 'ride' || state === 'exit') { P.pos.set(START.x, START.y, START.z); P.h = START.h; P.V = rideV; }
   }
   if (state === 'ride') {
@@ -737,12 +821,12 @@ function step(dt) {
     }
     return;
   }
-  if (state === 'fly') {
-    flyStep(dt, inp);
+  // the rivals fly by the clock of the flight; once the pilot is down it runs on
+  RS.t = state === 'fly' || state === 'canopy' ? P.flightT : RS.t + dt;
+  if (state === 'fly' || state === 'canopy') {
+    if (state === 'fly') flyStep(dt, inp); else canopyStep(dt, inp);
     P.flightT += dt;
-  } else if (state === 'canopy') {
-    canopyStep(dt, inp);
-    P.flightT += dt;
+    if (MODE === 'race' && RIVALS && !RS.done) raceStep(dt);
   } else if (state === 'slide') {
     // sliding on the belly: friction, a little steering, dust
     P.V = Math.max(0, P.V - (7 + P.V * 0.08) * dt);
@@ -770,6 +854,7 @@ function step(dt) {
   const prevX = P.pos.x, prevY = P.pos.y, prevZ = P.pos.z;
   P.pos.addScaledVector(P.vel, dt);
   P.dist += Math.hypot(P.pos.x - prevX, P.pos.z - prevZ);
+  if (MODE === 'rings' && RINGS) ringStep(prevX, prevY, prevZ);
   P.maxV = Math.max(P.maxV, P.V);
 
   const g = groundOrWater(P.pos.x, P.pos.z);
@@ -1103,14 +1188,18 @@ function updateHud(dt) {
   if (state === 'fly' || state === 'canopy' || state === 'slide') totalB.textContent = totalScore().toLocaleString('de-CH');
   // the arrow points to the main field, or to the other one once that is the one within reach
   // before that, where there is one: to the mouth of the gorge, as long as it is still ahead and below
-  const ck = W.crack, toCrack = ck && state === 'fly' && !gates[0].done && (ck.x - P.pos.x) * ck.fx + (ck.z - P.pos.z) * ck.fz > -40 && P.pos.y > ck.y + 20;
-  const nf = nearLZ(), lzf = toCrack ? ck : nf !== W.lzs[0] && Math.hypot(nf.x - P.pos.x, nf.z - P.pos.z) < 900 ? nf : W.lzs[0];
+  const ring = MODE === 'rings' && RINGS && !RINGS.done && state !== 'ride' ? RINGS.rings[RINGS.next] : null;
+  const ck = W.crack, toCrack = ck && MODE === 'free' && state === 'fly' && !gates[0].done && (ck.x - P.pos.x) * ck.fx + (ck.z - P.pos.z) * ck.fz > -40 && P.pos.y > ck.y + 20;
+  const nf = nearLZ(), lzf = ring || (toCrack ? ck : MODE !== 'race' && nf !== W.lzs[0] && Math.hypot(nf.x - P.pos.x, nf.z - P.pos.z) < 900 ? nf : W.lzs[0]);
   const dx = lzf.x - P.pos.x, dz = lzf.z - P.pos.z;
   const bearing = wrapAngle(Math.atan2(dx, dz) - P.h);
   navI.style.transform = `rotate(${-bearing}rad)`;
   const d = Math.hypot(dx, dz);
   const ds = d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m';
-  if (state === 'ride') {
+  if (ring) { const dy = Math.round(ring.y - P.pos.y); navS.textContent = `Ring ${RINGS.next + 1}/${RINGS.n} · ${ds} · ${dy > 6 ? '▲ ' + dy + ' m höher' : dy < -6 ? '▼ ' + -dy + ' m tiefer' : '● auf Höhe'}`; }
+  else if (state === 'ride' && hover()) navS.textContent = MODE === 'race' ? 'Rennen: zuerst im Landekreis gewinnt' : `Parcours: ${RINGS.n} Ringe · Landeplatz ${ds}`;
+  else if (MODE === 'race' && (state === 'fly' || state === 'canopy')) navS.textContent = `Platz ${RS.place || 1}/${RIVALS.n + 1} · ${lzf.name} ${ds}`;
+  else if (state === 'ride') {
     const pk = HELI.next(rideS);
     navS.textContent = `Landeplatz ${ds} · ▲ ${pk.name} in ${Math.round(pk.d / HELI.speed)} s`;
     skipBtn.textContent = '⏭ ' + HELI.next(rideS + HELI.speed * 5 + 30).name;
@@ -1337,7 +1426,7 @@ function replayUpdate(dt) {
     spray.release();
   } else if (applyPose(a) === true) spray.touch(FOOT.x, FOOT.y, FOOT.z, Math.sin(a.h) * Math.cos(a.g) * a.V, Math.cos(a.h) * Math.cos(a.g) * a.V, a.wd, dt * rate);
   else spray.release();
-  if (HELI) HELI.set(exitS + HELI.speed * replay.t);          // the helicopter where it was at that moment
+  if (HELI) { const hv = hover(); if (hv) HELI.place(hv[0], hv[1], hv[2], hv[3]); else HELI.set(exitS + HELI.speed * replay.t); }          // the helicopter where it was at that moment
   replay.pos.set(a.x, a.y, a.z);
   // camera operator: fixed tripod, pans after the pilot with a little lag, zooms to keep him framed
   camera.position.copy(replay.fixed);
@@ -1398,6 +1487,8 @@ function frame(now) {
   if (replay.active) replayUpdate(dt);
   else { updateFlierVisual(dt); updateCamera(dt); }
   if (state !== 'menu' && !paused) updateHud(dt);
+  if (MODE === 'rings' && RINGS) RINGS.update(dt, time, camera);
+  if (MODE === 'race' && RIVALS) RIVALS.update(replay.active ? replay.t : state === 'menu' || state === 'ride' || state === 'exit' ? 0 : RS.t, time, camera, state === 'exit' ? Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) : 0);
   updateParticles(dt);
   spray.update(replay.active ? dt * replay.rate : window.__pause ? 0 : dt, window.innerHeight * SCENE_DPR);
 
@@ -1434,6 +1525,6 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
-if (params.has('debug')) window.__game = { stepN: (n, dt) => { for (let i = 0; i < n; i++) { step(dt); if (window.__pause && !replay.active) { stepping = dt; updateFlierVisual(dt); stepping = 0; spray.update(dt, window.innerHeight * SCENE_DPR); } } }, spray, get clips() { return replay.clips; }, get replayT() { return replay.t; }, get replayRate() { return replay.rate; }, gotoClip: i => { replay.i = i; beginClip(); }, P, W, START, get mode() { return MODE; }, renderer, setQuality, nextClip: () => { replay.i = (replay.i + 1) % replay.clips.length; beginClip(); for (let k = 0; k < 20; k++) replayUpdate(0.05); }, get clipCount() { return replay.clips.length; }, get state() { return state; }, groundH, TX, TZ, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
+if (params.has('debug')) window.__game = { stepN: (n, dt) => { for (let i = 0; i < n; i++) { step(dt); if (window.__pause && !replay.active) { stepping = dt; updateFlierVisual(dt); stepping = 0; spray.update(dt, window.innerHeight * SCENE_DPR); } } }, spray, get clips() { return replay.clips; }, get replayT() { return replay.t; }, get replayRate() { return replay.rate; }, gotoClip: i => { replay.i = i; beginClip(); }, P, W, START, get mode() { return MODE; }, startMode, get rings() { return RINGS; }, get rivals() { return RIVALS; }, get race() { return RS; }, get course() { return COURSE; }, renderer, setQuality, nextClip: () => { replay.i = (replay.i + 1) % replay.clips.length; beginClip(); for (let k = 0; k < 20; k++) replayUpdate(0.05); }, get clipCount() { return replay.clips.length; }, get state() { return state; }, groundH, TX, TZ, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
 document.addEventListener('visibilitychange', () => { if (ac) document.hidden ? ac.suspend() : ac.resume(); });
 

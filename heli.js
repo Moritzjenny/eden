@@ -113,6 +113,8 @@ export function createHeli(scene, cfg) {
       g.rotation.set(0.07 * k + lean - heli.climb, heli.h, (BK[i] + (BK[j] - BK[i]) * t) * k * k, 'YXZ');
       g.updateMatrixWorld(true);
     },
+    // put the machine in a hover at a place of its own (the parcours and the race start from one)
+    place(x, y, z, h) { g.position.set(x, y, z); heli.h = h; heli.climb = 0; g.rotation.set(0, h, 0, 'YXZ'); g.updateMatrixWorld(true); },
     // where the pilot stands (out: metres further out from the skid, up: metres higher)
     door: (v, out = 0, up = 0) => g.localToWorld(v.copy(SEAT).add(_v.set(out, up, 0))),
     // stand an object on the skid, turned outwards by `out` (1 = looking out of the side, 0 = looking ahead)

@@ -92,7 +92,7 @@
   .screen.hidden { display: none; }
   h1 { margin: 0; font-size: 54px; line-height: .95; font-weight: 900; letter-spacing: 1px; }
   h1 small { display: block; font-size: 17px; letter-spacing: 4px; white-space: nowrap; font-weight: 800; opacity: .9; margin-top: 6px; }
-  .info { font-size: 15.5px; line-height: 1.5; max-width: 340px; font-weight: 600; text-shadow: 0 2px 4px rgba(0,0,0,.5);
+  .info { font-size: 14.5px; line-height: 1.42; max-width: 340px; font-weight: 600; text-shadow: 0 2px 4px rgba(0,0,0,.5);
     background: rgba(0,0,0,.18); border-radius: 16px; padding: 12px 16px; text-align: left; }
   .btn { font: inherit; font-size: 24px; font-weight: 900; padding: 16px 46px; border: 0; border-radius: 40px;
     background: #ffd23a; color: #5a3b00; box-shadow: 0 6px 0 #c99a00, 0 10px 20px rgba(0,0,0,.25); }
@@ -108,6 +108,16 @@
   .chip { font: inherit; font-size: 15px; font-weight: 800; padding: 8px 18px; border-radius: 22px; border: 2px solid rgba(255,255,255,.55); background: rgba(0,0,0,.25); color: #fff; }
   .chip.on { background: #fff; color: #17304f; border-color: #fff; }
   .modes .btn small { display: block; font-size: 11px; font-weight: 700; opacity: .75; margin-top: 2px; }
+  .btn.alt { background: #ff6a3a; color: #fff; box-shadow: 0 6px 0 #b8421c, 0 10px 20px rgba(0,0,0,.25); }
+  .btn.alt:active { box-shadow: 0 2px 0 #b8421c; }
+  .btn.race { background: #2f8bff; color: #fff; box-shadow: 0 6px 0 #1c5cb8, 0 10px 20px rgba(0,0,0,.25); }
+  .btn.race:active { box-shadow: 0 2px 0 #1c5cb8; }
+  .modes.two { flex-wrap: nowrap; width: 100%; max-width: 340px; margin-top: -4px; }
+  .modes.two .btn { flex: 1 1 0; min-width: 0; font-size: 18px; padding: 9px 8px; }
+  @media (max-height: 760px) { .info { font-size: 13px; line-height: 1.38; padding: 9px 13px; } #menu .modes .btn { padding-top: 9px; padding-bottom: 9px; } }
+  @media (max-height: 700px) { .info { font-size: 12px; line-height: 1.32; } #menu h1 { font-size: 34px; } }
+  #res .row.me { background: rgba(255,255,255,.16); border-radius: 8px; margin: 0 -8px; padding: 0 8px; }
+  #res .row.sep { border-top: 2px solid rgba(255,255,255,.4); margin-top: 5px; height: 5px; }
   .replayScreen { justify-content: flex-end; padding-bottom: calc(26px + var(--sab)); gap: 10px;
     background: linear-gradient(180deg, rgba(0,0,0,0) 35%, rgba(8,18,36,.78) 100%); }
   .replayScreen #res { font-size: 13.5px; line-height: 1.35; padding: 8px 14px; background: rgba(0,0,0,.3); }
@@ -154,6 +164,10 @@
   </div>
   <div class="modes">
     <button class="btn" id="go" disabled><span id="goLabel">Abspringen</span><small id="goSub">&nbsp;</small></button>
+  </div>
+  <div class="modes two">
+    <button class="btn alt" id="goRings" disabled>Parcours<small>Ringe durchfliegen</small></button>
+    <button class="btn race" id="goRace" disabled>Rennen<small>gegen 3 Gegner</small></button>
   </div>
   <div class="t" id="load" style="font-size:15px">Lade Karte …</div>
   <div class="t" id="best" style="font-size:14px;opacity:.9"></div>
