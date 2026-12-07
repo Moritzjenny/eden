@@ -394,7 +394,7 @@ function showEnd(landed) {
   showBest();
 }
 
-const BOX_BONUS = new Set(['Felsvorsprung', 'Felsbogen', 'Felsdach', 'Klemmblock', 'Kranausleger', 'Hochhaus', 'Altbau', 'Tribüne', 'Riesenrad', 'Hafenkran', 'Container', 'Fähranleger', 'Lagerhalle']);
+const BOX_BONUS = new Set(['Haus', 'Felsvorsprung', 'Felsbogen', 'Felsdach', 'Klemmblock', 'Kranausleger', 'Hochhaus', 'Altbau', 'Tribüne', 'Riesenrad', 'Hafenkran', 'Container', 'Fähranleger', 'Lagerhalle']);
 const TOWN_WALL = new Set(['Hochhaus', 'Altbau', 'Tribüne']);
 const KNAPP_BONUS = { Hochhaus: 70, Altbau: 60, Tribüne: 150, Riesenrad: 300, Hafenkran: 250, Container: 60, Fähranleger: 80, Lagerhalle: 80, Flutlicht: 150, Antenne: 200, Uhrturm: 100, Felsvorsprung: 150, Felsbogen: 200, Felsdach: 200, Klemmblock: 200, Felswand: 12, Kran: 300, Kranausleger: 300, Rohbau: 150, Garage: 80, Brückenpfeiler: 150, Brücke: 150, Auto: 120, Laterne: 60, Felsblock: 100, Felsturm: 150, Kirchturm: 250, Burgturm: 200, Strommast: 150, Windrad: 150, Mast: 70, Kirche: 120, Haus: 90, Scheune: 90, Heustadel: 80, Hütte: 80, Silo: 90, Burg: 120, Baum: 25, Felsen: 30 };
 let toastCool = 0;

@@ -1,6 +1,7 @@
 import * as THREE from './vendor/three.module.min.js';
 import { loadTerrain } from './terrain.js';
 import { buildForest } from './forest.js';
+import { loadBuildings } from './buildings.js';
 
 // ============================================================
 //  The world: the real Jungfrau region (swisstopo elevation + aerial photos), the trees standing
@@ -93,16 +94,21 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
   W.forNearObs = forest.forNear;
   W.forest = forest;
 
+  // ---------------- houses ----------------
+  const houses = await loadBuildings(W, T);
+  if (houses) W.boxesNear = houses.boxesNear;
+
   const Q = [[0.4, 18, 1400, 200], [0.47, 18, 1150, 170], [0.56, 17, 950, 140], [0.7, 17, 750, 110]];
   W.setQuality = l => { const q = Q[l]; T.setDetail(q[0], q[1]); forest.setRange(q[2], q[3]); };
   W.setQuality(0);
 
   // tiles still on their way (the menu shows the valley sharpening)
   W.loading = () => T.pending + T.fineLoading;
-  W.stats = () => ({ tiles: T.stats.shown, built: T.stats.built, photos: T.stats.tex, loaded: T.stats.texLoaded, failed: T.stats.texFail, ...forest.stats() });
+  W.stats = () => ({ tiles: T.stats.shown, built: T.stats.built, photos: T.stats.tex, loaded: T.stats.texLoaded, failed: T.stats.texFail, ...forest.stats(), ...(houses ? houses.stats() : {}) });
   W.update = (dt, time, camera, focus) => {
     T.update(camera, focus);
     forest.update(camera.position);
+    if (houses) houses.update(camera.position);
     const d = Math.hypot(camera.position.x - lx, camera.position.z - lz);
     W.beam.material.uniforms.uA.value = 0.34 * Math.min(1, Math.max(0, (d - 140) / 900));   // gone when you are on final
     W.sock.rotation.y = 0.6 + Math.sin(time * 0.7) * 0.25;

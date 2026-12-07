@@ -92,7 +92,7 @@ function unpack16(b, off, w, h) {
   for (let y = 0; y < h; y++) for (let i = y * w + 1, e = (y + 1) * w; i < e; i++) o[i] += o[i - 1];
   return o;
 }
-const fetchBin = async url => { const r = await fetch(url); if (!r.ok) throw new Error(url + ' ' + r.status); return inflate(await r.arrayBuffer()); };
+export const fetchBin = async url => { const r = await fetch(url); if (!r.ok) throw new Error(url + ' ' + r.status); return inflate(await r.arrayBuffer()); };
 
 // tiling noise for the close-up detail: r = fine grain (grass, scree), g = rock (cracks and strata)
 function detailTexture() {
@@ -236,8 +236,17 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
             vec2 pa = vec2(vWPos.z, vWPos.y * 2.4), pb = vec2(vWPos.x, vWPos.y * 2.4);
             float big = mix(texture2D(uDetail, pb * 0.0113).g, texture2D(uDetail, pa * 0.0113).g, wx);
             float sml = mix(texture2D(uDetail, pb * 0.083).g, texture2D(uDetail, pa * 0.083).g, wx);
-            float rock = big * 0.6 + sml * 0.4;
+            // beds of the rock: long along the wall, thin across
+            float beds = mix(texture2D(uDetail, vec2(vWPos.x * 0.0031, vWPos.y * 0.047)).g, texture2D(uDetail, vec2(vWPos.z * 0.0031, vWPos.y * 0.047)).g, wx);
+            float rock = big * 0.45 + sml * 0.3 + beds * 0.25;
             col = mix(col, low * (0.3 + 1.4 * rock), steep * (0.9 - 0.5 * snow));
+            // a real wall: the photo is one pixel wide stripes there - take its tone from far up the mip chain
+            float wall = smoothstep(0.5, 0.22, nW.y) * (1.0 - snow);
+            if (wall > 0.0) {
+              vec3 tone = texture2D(map, vMapUv, 5.0).rgb;
+              tone += 0.85 * tone * pow(1.0 - min(tone, vec3(1.0)), vec3(4.0));
+              col = mix(col, tone * (0.25 + 1.5 * rock), wall * 0.62);
+            }
           }
           // grain of the ground close to the eye
           float near = 1.0 - smoothstep(30.0, 1100.0, dist);
@@ -386,7 +395,7 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
   onProgress(0.5);
 
   const cam = new THREE.Vector3(), frustum = new THREE.Frustum(), pm = new THREE.Matrix4(), wide = new THREE.PerspectiveCamera(), box = new THREE.Box3();
-  let tau = 0.4, tanF = 1, buildQ = [], shownNow = [], shownLast = [], maxZoom = MAXZ, pending = 0, now = 0;
+  let tau = 0.4, tanF = 1, buildQ = [], shownNow = [], shownLast = [], maxZoom = MAXZ, pending = 0, now = 0, keep = 3500;
   function visit(n) {
     n.seen = now;
     const dx = Math.max(n.x0 - cam.x, 0, cam.x - n.x0 - n.size), dz = Math.max(n.z0 - cam.z, 0, cam.z - n.z0 - n.size), dy = Math.max(n.minY - cam.y, 0, cam.y - n.maxY);
@@ -412,7 +421,7 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
   function prune(n) {
     if (!n.kids) return;
     let old = true;
-    for (const c of n.kids) { prune(c); if (now - c.seen < 5000 || c.kids) old = false; }
+    for (const c of n.kids) { prune(c); if (now - c.seen < keep || c.kids) old = false; }
     if (old) { for (const c of n.kids) dispose(c); n.kids = null; }
   }
   window.addEventListener('online', () => { online = true; });
@@ -454,7 +463,8 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
         for (const n of texQ) { if (texActive >= 8) break; if (n.texState === 0 || n.texState === 3) loadTex(n); }
       }
       if (focus) { if (frame % 20 === 0) requestAround(focus.x, focus.z, 2300); if (frame % 120 === 60) evictFine(focus.x, focus.z); }
-      if (frame % 60 === 0) for (const r of roots) prune(r);
+      // tiles out of use are kept a few seconds (a turn of the head brings them back); fewer when memory fills up
+      if (frame % 60 === 0) { keep = stats.tex > 300 ? 1200 : 3500; for (const r of roots) prune(r); }
     },
   };
   return T;
