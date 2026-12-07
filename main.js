@@ -2,6 +2,7 @@ import * as THREE from './vendor/three.module.min.js';
 import { createPost } from './post.js';
 import { createFlier, STAND_Y, SHOULDER_Y } from './flier.js';
 import { createCanopy } from './canopy.js';
+import { createSpray } from './spray.js';
 import { clamp, lerp, smooth, wrapAngle } from './util.js';
 import { aeroStep, G, AERO } from './aero.js';
 import { buildWorld, MAPS, MAP, MAP_ID } from './world.js';
@@ -155,6 +156,9 @@ loadEl.style.display = 'none'; $('go').disabled = false;
 const { groundH, groundOrWater, isWater, inSea, slopeAt, forNearObs, gates, wires, fences, traffic, falls, TX, TZ, START } = W;
 const fromExit = W.fromExit;       // a point in the frame of the exit: to the side, up, ahead
 const HELI = W.heli;               // maps without a wall: the exit is the skid of a helicopter flying its round
+// landing fields: the main one (TX, TZ: the nav, the autopilot) and on some maps a second; the score counts the one you land on
+const nearLZ = () => { let b = W.lzs[0], bd = 1e9; for (const f of W.lzs) { const d = Math.hypot(P.pos.x - f.x, P.pos.z - f.z); if (d < bd) { bd = d; b = f; } } return b; };
+const lzDist = () => { const f = nearLZ(); return Math.hypot(P.pos.x - f.x, P.pos.z - f.z); };
 // adaptive quality: if the frame rate drops during the flight, step down resolution and detail
 const QUALITY = [
   { dpr: Math.min(window.devicePixelRatio || 1, 1.6), shadow: 2048 },
@@ -187,6 +191,7 @@ const { rig, pivot, model } = flier;
 const poseFlier = (sweep, legSpread, turn, flutter, standing) => flier.pose(sweep, legSpread, turn, flutter, standing, time);
 
 // canopy: a seven-cell wing in the colours of the suit
+const spray = createSpray(scene);
 const canopy = createCanopy(['#ff3f8e', '#ff6a2a', '#ffb52e', '#f4f1ea', '#ffb52e', '#ff6a2a', '#ff3f8e']);
 rig.add(canopy);
 
@@ -294,6 +299,8 @@ const sfx = {
   open: () => { burst(0.25, 300, 1200, 0.6); setTimeout(() => burst(0.5, 900, 150, 0.7, 'lowpass'), 200); },
   crash: () => { burst(0.8, 600, 60, 1.0, 'lowpass'); tone(60, 0.5, 'sine', 0.5); },
   land: () => burst(0.3, 400, 80, 0.6, 'lowpass'),
+  splash: () => { burst(0.45, 2600, 900, 0.55); burst(0.7, 700, 180, 0.45, 'lowpass'); },
+  hiss: k => burst(0.2, 3400, 2300, 0.1 + 0.14 * k, 'highpass'),
   ding: () => { tone(880, 0.15, 'square', 0.08); tone(1320, 0.25, 'square', 0.08, 0.1); },
   win: () => [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.3, 'square', 0.1, i * 0.13)),
 };
@@ -356,10 +363,13 @@ function hint(text) { if (text) { hintEl.textContent = text; hintEl.classList.ad
 function resetPlayer() {
   Object.assign(P, { armed: false, apFlare: false, stall: false, cl: 0.5, gam: 0, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
     score: 0, prox: 0, proxScore: 0, mult: 1, highT: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '', pin: 0, slideBonus: 0,
-    steer: 0, vSteer: 0, flail: 0, rollIn: 0, settle: 0, drop: -1.9, ended: false });
+    steer: 0, vSteer: 0, flail: 0, rollIn: 0, settle: 0, drop: -1.9, ended: false,
+    wt: 0, wd: 0, wk: 0, wet: false, wetOff: -9, wetEv: null, wetHiss: 0, water: 0 });
+  spray.clear();
   Object.assign(SW, { x: 0, vx: 0, z: 0, vz: 0, bx: -Math.PI / 2, bvx: 0, bz: 0, bvz: 0 });
   flier.ragdoll.sim.stop(); RAG_REC.length = 0;
   P.nearIds = new Set();
+  for (const g of gates) g.done = false;
   if (HELI) { HELI.set(rideS, rideV); W.syncExit(); P.pos.set(START.x, START.y, START.z); } else fromExit(P.pos, 0, 0, -1.2);
   P.vel.set(0, 0, 0); P.h = START.h;
   canopy.visible = false; canopy.position.set(0, SHOULDER_Y, 0);
@@ -474,7 +484,7 @@ function land(quality, onObstacle, slide = false) {
   P.drop = dropFor(P.pos.x, P.pos.y + SHOULDER_Y, P.pos.z, P.h);
   P.ended = false;                      // the result comes up 2.4 s later (see step)
   if (slide) { toast('BAUCHLANDUNG GESCHAFFT! 🤘'); sfx.win(); return; }
-  const dist = Math.hypot(P.pos.x - TX, P.pos.z - TZ);
+  const dist = lzDist();
   P.target = Math.round(Math.max(0, 1000 - dist * 12));
   P.land = quality === 2 ? 300 : quality === 1 ? 100 : 0;
   if (onObstacle) { P.land = 0; P.target = 0; toast(`Gelandet im ${onObstacle}! 😅`); }
@@ -486,7 +496,7 @@ function land(quality, onObstacle, slide = false) {
 }
 
 function totalScore() {
-  return Math.round(P.dist / 2 + P.proxScore + P.knapp + P.flare + P.open + P.land + P.target + P.slideBonus);
+  return Math.round(P.dist / 2 + P.proxScore + P.knapp + P.water + P.flare + P.open + P.land + P.target + P.slideBonus);
 }
 
 function showEnd(landed) {
@@ -498,7 +508,7 @@ function showEnd(landed) {
   $('endTitle').textContent = landed ? (rec && total > 0 ? 'NEUER REKORD!' : 'GELANDET!') : 'CRASH!';
   const row = (a, b) => `<div class="row"><span>${a}</span><span>${b}</span></div>`;
   const drop = `${Math.round(P.exitY - P.pos.y).toLocaleString('de-CH')} m`;
-  const dist = Math.hypot(P.pos.x - TX, P.pos.z - TZ);
+  const dist = lzDist();
   $('res').innerHTML = landed ? [
     row('Flugzeit', P.flightT.toFixed(1) + ' s'),
     row('Höhenmeter', drop),
@@ -506,6 +516,7 @@ function showEnd(landed) {
     row('Max. Speed', Math.round(P.maxV * 3.6) + ' km/h'),
     row('Proximity', Math.round(P.proxScore)),
     row('Knapp vorbei', Math.round(P.knapp)),
+    P.water ? row('Fuss im Wasser 💦', Math.round(P.water)) : '',
     P.slideBonus ? row('Bauchlandung', P.slideBonus) : '',
     row('Flare', P.flare),
     row('Öffnungshöhe', P.open ? '+' + P.open : '0'),
@@ -684,7 +695,7 @@ function step(dt) {
     if (hit) return crash(hit.kind, hit);
     if (isWater(P.pos.x, P.pos.z)) return crash('Ins Wasser gerutscht');
     if (P.V < 0.8) {
-      P.slideBonus = 400 + Math.round(Math.max(0, 600 - Math.hypot(P.pos.x - TX, P.pos.z - TZ) * 6));
+      P.slideBonus = 400 + Math.round(Math.max(0, 600 - lzDist() * 6));
       return land(1, null, true);
     }
     return;
@@ -702,6 +713,20 @@ function step(dt) {
   const g = groundOrWater(P.pos.x, P.pos.z);
   const agl = P.pos.y - g;
   const overWater = isWater(P.pos.x, P.pos.z);
+  // a foot in the water: low over a lake or a river one leg reaches down, and from three metres it cuts the surface
+  // (the flight is not touched by it; lower than 0.6 m it is still a water landing)
+  if (P.wt < 0.05) P.wk = P.bank >= 0 ? 0 : 1;                                      // the leg on the low side
+  P.wt = lerp(P.wt, state === 'fly' && overWater ? 1 - smooth(3.2, 5.5, agl) : 0, Math.min(1, dt * 9));
+  P.wd = state === 'fly' && P.wt > 0.9 && agl < 3 && W.waterDist(P.pos.x - Math.sin(P.h) * 1.4, P.pos.z - Math.cos(P.h) * 1.4) > 0.4 ? clamp((3.3 - agl) / 2.4, 0.3, 1) : 0;
+  if (P.wd > 0) {
+    if (!P.wet) {
+      P.wet = true; sfx.splash(); shake = Math.max(shake, 0.3);
+      if (P.flightT - P.wetOff > 1.2) { bonus(600, 'FUSS IM WASSER! 💦'); P.wetEv = EVENTS[EVENTS.length - 1]; P.wetEv.wet = P.flightT; }
+    }
+    if (P.wetEv) P.wetEv.wetEnd = P.flightT;
+    P.water += dt * 900 * P.wd;
+    P.wetHiss -= dt; if (P.wetHiss <= 0) { P.wetHiss = 0.1; sfx.hiss(P.wd); }
+  } else if (P.wet) { P.wet = false; P.wetOff = P.flightT; }
   if (state === 'fly' || state === 'canopy') recordSample(agl);
 
   // obstacles
@@ -805,10 +830,11 @@ function step(dt) {
     }
     // UI prompts
     chuteBtn.style.display = P.flightT > 4 ? 'block' : 'none';
-    const late = Math.hypot(P.pos.x - TX, P.pos.z - TZ) < 650;
+    const late = lzDist() < 650;
     chuteBtn.classList.toggle('urgent', late && P.V * 3.6 < 130);
     if (P.stall && !late) hint('⚠️ STRÖMUNGSABRISS – nicht ziehen!');
     else if (late && agl < 320) hint('⬇️ Jetzt hochziehen (Flare), dann 🪂');
+    else if (overWater && agl < 30) hint(P.wd > 0 ? '💦 Fuss im Wasser!' : '💦 Noch tiefer: unter 3 m taucht der Fuss ein');
     else hint('');
     if (AUTO && P.apFinal && P.V * 3.6 < 148 && P.flightT > 5) deploy();
   } else if (state === 'canopy') {
@@ -828,12 +854,25 @@ function step(dt) {
 
 // ---------------- visuals of the flier ----------------
 // the pilot in flight: limbs, head and the little movements of the body, from the state of the flight (the game and its replays)
-function flyPose(p, bank, steer, fl, V, sliding, sweep) {
+function flyPose(p, bank, steer, fl, V, sliding, sweep, wt = 0, wk = 0) {
   const turn = bank / 1.05, lead = steer - turn;                               // the arms are ahead of the bank while a turn begins
   const legSpread = sliding ? 0.1 : 0.2 + Math.max(0, p) * 0.08 - Math.max(0, -p) * 0.06 + fl * 0.08;
-  flier.fly({ sweep, legSpread, turn, steer: sliding ? 0 : steer, pin: p, flutter: sliding ? 0.004 : 0.01 * clamp(V / 60, 0, 1.5), flail: fl, speed: sliding ? 0 : clamp(V / 60, 0, 1.5), t: time });
+  flier.fly({ sweep, legSpread, turn, steer: sliding ? 0 : steer, pin: p, flutter: sliding ? 0.004 : 0.01 * clamp(V / 60, 0, 1.5), flail: fl, speed: sliding ? 0 : clamp(V / 60, 0, 1.5), t: time, dip: wt, dipLeg: wk });
   if (sliding) return model.rotation.set(0, 0, 0);
   model.rotation.set(fl * 0.14 * Math.sin(time * 5.1 + 1), -turn * 0.12 - lead * 0.08 + fl * 0.16 * Math.sin(time * 4.3), Math.sin(time * 2.3) * 0.025 - lead * 0.1 + fl * 0.24 * Math.sin(time * 6.7));
+}
+// a foot in the water: the leg reaches down, and the pilot is drawn as low as it takes for the toes to cut the surface
+// (only the picture: the flight stays where it is). Leaves the point of the cut in FOOT; true if the toes are in.
+const FOOT = new THREE.Vector3();
+function dipFoot(x, y, z, h, wt, wk) {
+  if (!(wt > 0.02)) return false;
+  pivot.position.y = 0;
+  flier.foot(wk, FOOT);
+  const sn = Math.sin(h), cs = Math.cos(h), fx = x + FOOT.x * cs + FOOT.z * sn, fz = z - FOOT.x * sn + FOOT.z * cs;
+  const wy = groundOrWater(fx, fz), need = y + FOOT.y - (wy - 0.14), drop = clamp(need, 0, 2.4) * smooth(0.3, 1, wt);
+  pivot.position.y = -drop;
+  FOOT.set(fx, wy, fz);
+  return need - drop < 0.1;
 }
 const flySweep = (p, fl) => 0.08 + (p > 0 ? p * 0.32 : p * 0.5) + fl * 0.2;
 // the pilot under his canopy and the canopy over him. a: { c: seconds since the pull, br: brake, ro: toggle left / right,
@@ -856,7 +895,9 @@ function hangPose(a, settle, landed, yaw = 0) {
   canopy.userData.update({ t: a.c, time, brakeL: pullL, brakeR: pullR, swingX: a.sx, swingZ: a.sz, settle: e, drop: P.drop, hands: landed ? null : _hands, yaw });
 }
 const _live = {};
+let stepping = 0;          // tests step the flight by hand: the spray follows those steps
 function updateFlierVisual(dt) {
+  if (state !== 'fly') spray.release();
   if (state === 'crashed' && flier.ragdoll.sim.active) {
     flier.ragdoll.apply(undefined, time);
     if (canopy.visible) {
@@ -881,7 +922,8 @@ function updateFlierVisual(dt) {
     pivot.position.y = lerp(pivot.position.y, sliding ? 0.35 : 0, Math.min(1, dt * 3));
     const p = P.pin || 0, fl = sliding ? 0 : P.flail, sweep = sliding ? -0.7 : flySweep(p, fl);
     P.sweep = lerp(P.sweep ?? sweep, sweep, Math.min(1, dt * 7));
-    flyPose(p, P.bank, P.steer, fl, P.V, sliding, P.sweep);
+    flyPose(p, P.bank, P.steer, fl, P.V, sliding, P.sweep, sliding ? 0 : P.wt, P.wk);
+    if (!sliding && dipFoot(P.pos.x, P.pos.y, P.pos.z, P.h, P.wt, P.wk) && P.wd > 0) spray.touch(FOOT.x, FOOT.y, FOOT.z, P.vel.x, P.vel.z, P.wd, window.__pause ? stepping : dt); else spray.release();
   } else if (state === 'canopy' || state === 'landed') {
     if (state === 'landed') { P.settle = Math.min(1, P.settle + dt * 0.7); SW.bz = lerp(SW.bz, 0, Math.min(1, dt * 4)); }
     hangPose(Object.assign(_live, { c: P.canopyT, br: P.brake, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz, b: P.bank }), P.settle, state === 'landed');
@@ -980,7 +1022,11 @@ function updateHud(dt) {
   const lvl = state === 'fly' ? clamp((40 - agl) / 36, 0, 1) : 0;
   H.fill.style.width = (lvl * 100).toFixed(0) + '%';
   if (state === 'fly' || state === 'canopy' || state === 'slide') totalB.textContent = totalScore().toLocaleString('de-CH');
-  const dx = TX - P.pos.x, dz = TZ - P.pos.z;
+  // the arrow points to the main field, or to the other one once that is the one within reach
+  // before that, where there is one: to the mouth of the gorge, as long as it is still ahead and below
+  const ck = W.crack, toCrack = ck && state === 'fly' && !gates[0].done && (ck.x - P.pos.x) * ck.fx + (ck.z - P.pos.z) * ck.fz > -40 && P.pos.y > ck.y + 20;
+  const nf = nearLZ(), lzf = toCrack ? ck : nf !== W.lzs[0] && Math.hypot(nf.x - P.pos.x, nf.z - P.pos.z) < 900 ? nf : W.lzs[0];
+  const dx = lzf.x - P.pos.x, dz = lzf.z - P.pos.z;
   const bearing = wrapAngle(Math.atan2(dx, dz) - P.h);
   navI.style.transform = `rotate(${-bearing}rad)`;
   const d = Math.hypot(dx, dz);
@@ -989,7 +1035,7 @@ function updateHud(dt) {
     const pk = HELI.next(rideS);
     navS.textContent = `Landeplatz ${ds} · ▲ ${pk.name} in ${Math.round(pk.d / HELI.speed)} s`;
     skipBtn.textContent = '⏭ ' + HELI.next(rideS + HELI.speed * 5 + 30).name;
-  } else navS.textContent = `Landeplatz ${ds} · ${Math.round(P.pos.y).toLocaleString('de-CH')} m ü. M.`;
+  } else navS.textContent = toCrack ? `${ck.name} ${ds} · Eingang ${Math.round(P.pos.y - ck.y)} m tiefer` : `${lzf.name} ${ds} · ${Math.round(P.pos.y).toLocaleString('de-CH')} m ü. M.`;
   vign.style.opacity = (state === 'fly' ? clamp((10 - agl) / 9, 0, 1) * 0.6 : 0).toFixed(2);
 }
 
@@ -1001,7 +1047,7 @@ const REC = [], EVENTS = [];
 let paused = false;
 function recordSample(agl) {
   const c = state === 'canopy' ? P.canopyT : 0;
-  REC.push({ t: P.flightT, x: P.pos.x, y: P.pos.y, z: P.pos.z, h: P.h, g: P.gamma, b: P.bank, pin: P.pin || 0, st: !!P.stall, aoa: P.aoa, agl, V: P.V, rs: P.steer, fl: P.flail,
+  REC.push({ t: P.flightT, x: P.pos.x, y: P.pos.y, z: P.pos.z, h: P.h, g: P.gamma, b: P.bank, pin: P.pin || 0, st: !!P.stall, aoa: P.aoa, agl, V: P.V, rs: P.steer, fl: P.flail, wt: P.wt, wd: P.wd, wk: P.wk,
     c, br: P.brake, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz });
 }
 function sampleAt(t, out) {
@@ -1011,22 +1057,23 @@ function sampleAt(t, out) {
   while (hi - lo > 1) { const m = (lo + hi) >> 1; if (REC[m].t <= t) lo = m; else hi = m; }
   const a = REC[lo], b = REC[hi], f = (t - a.t) / Math.max(1e-6, b.t - a.t);
   out.t = t; out.st = a.st;
-  for (const k of ['x', 'y', 'z', 'g', 'b', 'pin', 'aoa', 'agl', 'V', 'rs', 'fl', 'c', 'br', 'ro', 'sx', 'sz', 'bx', 'bz']) out[k] = lerp(a[k], b[k], f);
+  out.wk = a.wk;
+  for (const k of ['x', 'y', 'z', 'g', 'b', 'pin', 'aoa', 'agl', 'V', 'rs', 'fl', 'wt', 'wd', 'c', 'br', 'ro', 'sx', 'sz', 'bx', 'bz']) out[k] = lerp(a[k], b[k], f);
   if (!a.c) out.c = 0;                // the pull itself is a cut, not a blend
   out.h = a.h + wrapAngle(b.h - a.h) * f;
   return out;
 }
 // stationary cameras along the line, all of them track the pilot (pan + zoom)
 const CAM_MODES = ['side', 'ahead', 'below', 'high', 'tele', 'behind'];
-const MODE_NAMES = { side: 'Streckenrand', ahead: 'Frontal', below: 'Boden-Cam', high: 'Hang-Cam', tele: 'Tele', behind: 'Hinterher' };
+const MODE_NAMES = { side: 'Streckenrand', ahead: 'Frontal', below: 'Boden-Cam', high: 'Hang-Cam', tele: 'Tele', behind: 'Hinterher', water: 'Wasser-Cam' };
 // vertical extent of the scene around the pilot (metres): the lens zooms so the pilot stays readable
-const MODE_FRAME = { side: 70, ahead: 60, below: 0, high: 80, tele: 55, behind: 65 };
+const MODE_FRAME = { side: 70, ahead: 60, below: 0, high: 80, tele: 55, behind: 65, water: 11 };
 function buildClips(crashed) {
   if (REC.length < 40) return [];
   let nFly = REC.length; while (nFly > 0 && REC[nFly - 1].c) nFly--;          // samples under the canopy follow the flight
   const t0 = REC[0].t + 6, tEnd = REC[REC.length - 1].t, tFly = REC[Math.max(0, nFly - 1)].t;
   // highlights: bonus moments first, then the lowest fast passes
-  const cands = EVENTS.filter(e => e.t > t0).map(e => ({ t: e.t, w: 3 + e.pts / 100, label: e.label }));
+  const cands = EVENTS.filter(e => e.t > t0).map(e => ({ t: e.t, w: 3 + e.pts / 100 + (e.wet ? 40 : 0), label: e.label, wet: e.wet, wetEnd: e.wetEnd }));
   for (let i = 20; i < nFly - 20; i += 4) {
     const a = REC[i];
     if (a.t < t0 || a.agl > 20) continue;
@@ -1047,7 +1094,10 @@ function buildClips(crashed) {
     picked.push({ t: lo.t, label: `${Math.round(lo.agl)} m über Grund` });
   }
   picked.sort((a, b) => a.t - b.t);
-  const clips = picked.map(c => ({ key: c.t, start: Math.max(REC[0].t, c.t - 3.2), end: Math.min(tFly, c.t + 2.6), label: c.label, speed: 1 }));
+  const clips = picked.map(c => c.wet
+    // the foot in the water: a camera low over the surface right where it happens, and the moment itself in slow motion
+    ? { key: c.wet + 0.25, start: Math.max(REC[0].t, c.wet - 2.6), end: Math.min(tFly, c.wetEnd + 2.2), label: c.label, speed: 1, slow: [c.wet - 0.2, Math.min(c.wetEnd, c.wet + 0.9) + 0.25], frame: 11, modes: ['water'] }
+    : { key: c.t, start: Math.max(REC[0].t, c.t - 3.2), end: Math.min(tFly, c.t + 2.6), label: c.label, speed: 1 });
   // under the canopy: the opening, and the landing (or what came instead of it)
   if (tEnd - tFly > 3) clips.push({ key: tFly + 1.4, start: Math.max(REC[0].t, tFly - 2), end: Math.min(tEnd, tFly + 4.6), label: 'Schirmöffnung', speed: 1, frame: 34, modes: ['side', 'behind', 'high', 'tele'] });
   if (!crashed && tEnd - tFly > 9) clips.push({ key: tEnd - 0.6, start: tEnd - 5, end: tEnd, label: 'Landung', speed: 1, frame: 30, modes: ['side', 'ahead', 'below', 'tele'] });
@@ -1061,7 +1111,7 @@ function buildClips(crashed) {
   }
   return clips;
 }
-const replay = { active: false, clips: [], i: 0, t: 0, pos: new THREE.Vector3(), blur: 0, cur: {}, fixed: new THREE.Vector3() };
+const replay = { active: false, clips: [], i: 0, t: 0, rate: 1, pos: new THREE.Vector3(), blur: 0, cur: {}, fixed: new THREE.Vector3() };
 const replayLabel = $('replayLabel');
 function startReplay(crashed) {
   replay.clips = buildClips(crashed);
@@ -1069,7 +1119,7 @@ function startReplay(crashed) {
   replay.active = true; replay.i = 0;
   beginClip();
 }
-function stopReplay() { replay.active = false; replayLabel.style.display = 'none'; camera.up.set(0, 1, 0); trail.visible = false; }
+function stopReplay() { replay.active = false; spray.clear(); replayLabel.style.display = 'none'; camera.up.set(0, 1, 0); trail.visible = false; }
 // smoke trail behind the pilot in replays (like the smoke wingsuit pilots wear for shows)
 const TRAIL_N = 70, TRAIL_AGE = 3.2;
 const trail = (() => {
@@ -1117,10 +1167,11 @@ function beginClip() {
   const fx = Math.sin(k.h), fz = Math.cos(k.h), rx = -fz, rz = fx;
   // points along the clip the camera has to see
   const path = [0, 0.25, 0.5, 0.75, 1].map(t => sampleAt(lerp(c.start, c.end, t), {}));
+  const margin = c.mode === 'water' ? 0.3 : 1.5;          // over water the line of sight may graze the surface
   const clear = (cx, cy, cz) => {
     for (const p of path) for (let s2 = 1; s2 < 20; s2++) {
       const t = s2 / 20, x = lerp(cx, p.x, t), z = lerp(cz, p.z, t), y = lerp(cy, p.y, t);
-      if (groundOrWater(x, z) + 1.5 > y) return false;
+      if (groundOrWater(x, z) + margin > y) return false;
     }
     return true;
   };
@@ -1132,6 +1183,7 @@ function beginClip() {
       case 'below': return [sd * (4 + r() * 12), 25 + r() * 35, 0, true];
       case 'high': return [sd * (50 + r() * 60), -20 + r() * 60, 20 + r() * 25, false];
       case 'behind': return [sd * (5 + r() * 20), -(40 + r() * 40), 8 + r() * 15, false];
+      case 'water': return [sd * (7 + r() * 8), 2 + r() * 12, 0, 0.9 + r() * 1.3];
       default: return [sd * (160 + r() * 100), r() * 100, 10 + r() * 35, false];
     }
   };
@@ -1140,7 +1192,7 @@ function beginClip() {
     const [lat, ahead, up, onGround] = gen();
     const x = clamp(k.x + rx * lat + fx * ahead, W.X0 + 20, W.X1 - 20), z = clamp(k.z + rz * lat + fz * ahead, W.Z0 + 20, W.Z1 - 20);
     const gy = groundOrWater(x, z);
-    const y = onGround ? gy + 1.5 : Math.max(gy + 3, k.y + up);
+    const y = onGround ? gy + (onGround === true ? 1.5 : onGround) : Math.max(gy + 3, k.y + up);
     if (!clear(x, y, z)) continue;
     const pitch = Math.abs(Math.atan2(y - k.y, Math.hypot(x - k.x, z - k.z)));
     const score = pitch + srand() * 0.25;          // prefer a level view: more landscape and horizon
@@ -1155,7 +1207,7 @@ function beginClip() {
     f.y = Math.max(groundOrWater(f.x, f.z) + 3, k.y + 20);
     for (let it = 0; it < 30 && !clear(f.x, f.y, f.z); it++) f.y += 8;
   }
-  replay.look = null; replay.snap = true;
+  replay.look = null; replay.snap = true; replay.slowOn = false; spray.clear();
   replayLabel.innerHTML = `<b>▶ REPLAY</b> ${c.label} · ${MODE_NAMES[c.mode]}`;
   replayLabel.style.display = 'block';
   camState.init = false;
@@ -1165,8 +1217,9 @@ function applyPose(a) {
   if (a.c > 0) return hangPose(a, 0, false);
   pivot.rotation.order = 'YXZ';
   pivot.rotation.set(-(a.g + a.aoa), 0, a.b); pivot.position.set(0, 0, 0);
-  flyPose(a.pin, a.b, a.rs, a.fl, a.V, false, flySweep(a.pin, a.fl));
+  flyPose(a.pin, a.b, a.rs, a.fl, a.V, false, flySweep(a.pin, a.fl), a.wt || 0, a.wk || 0);
   canopy.visible = false;
+  return dipFoot(a.x, a.y, a.z, a.h, a.wt || 0, a.wk || 0) && a.wd > 0.02;
 }
 // the rag doll as it was t seconds after the crash
 const _ragF = new Float32Array(51);
@@ -1179,7 +1232,10 @@ function ragFrame(t) {
 const _rl = new THREE.Vector3();
 function replayUpdate(dt) {
   let c = replay.clips[replay.i];
-  replay.t += dt * c.speed;
+  // the moment a foot cuts the water plays in slow motion
+  const rate = replay.rate = c.slow ? lerp(c.speed, 0.2, smooth(c.slow[0] - 0.3, c.slow[0], replay.t) * (1 - smooth(c.slow[1], c.slow[1] + 0.35, replay.t))) : c.speed;
+  if (rate < 0.6 !== replay.slowOn) { replay.slowOn = rate < 0.6; replayLabel.innerHTML = `<b>▶ REPLAY</b> ${c.label} · ${replay.slowOn ? 'Zeitlupe' : MODE_NAMES[c.mode]}`; }
+  replay.t += dt * rate;
   if (c.crash && !c.done && replay.t >= c.hit) {
     c.done = true;
     const a = REC[REC.length - 1];
@@ -1198,7 +1254,9 @@ function replayUpdate(dt) {
     flier.ragdoll.apply(f, time);
     a.x = (f[0] + f[3]) / 2; a.y = (f[1] + f[4]) / 2; a.z = (f[2] + f[5]) / 2; a.V = 0;
     if (canopy.visible) { canopy.position.set(f[3] - rig.position.x, f[4] - rig.position.y, f[5] - rig.position.z); const k = smooth(0, 1.2, replay.t - c.hit); canopy.userData.update({ t: 9, time, swingX: a.sx, swingZ: a.sz, settle: k, drop: dropFor(f[3], f[4], f[5], P.crashH), yaw: P.crashH }); }
-  } else applyPose(a);
+    spray.release();
+  } else if (applyPose(a) === true) spray.touch(FOOT.x, FOOT.y, FOOT.z, Math.sin(a.h) * Math.cos(a.g) * a.V, Math.cos(a.h) * Math.cos(a.g) * a.V, a.wd, dt * rate);
+  else spray.release();
   if (HELI) HELI.set(exitS + HELI.speed * replay.t);          // the helicopter where it was at that moment
   replay.pos.set(a.x, a.y, a.z);
   // camera operator: fixed tripod, pans after the pilot with a little lag, zooms to keep him framed
@@ -1211,13 +1269,15 @@ function replayUpdate(dt) {
   const fov = replay.snap ? fovT : lerp(camera.fov, fovT, 1 - Math.exp(-dt * 4));
   // the lower half of the screen holds the results / pause buttons: keep the pilot in the upper half
   const lift = -dist * Math.tan(fov * Math.PI / 360) * 0.32;
+  if (c.mode === 'water') { _rl.x -= Math.sin(a.h) * 1.5; _rl.z -= Math.cos(a.h) * 1.5; }          // the spray behind him belongs in the picture
   _rl.y += lift + (a.c > 0 ? 4.5 : 0);          // under the canopy: pilot and wing in the picture
   if (!replay.look) replay.look = _rl.clone();
-  replay.look.lerp(_rl, 1 - Math.exp(-dt * c.speed * 14));
+  replay.look.lerp(_rl, 1 - Math.exp(-dt * Math.max(rate, 0.6) * 14));
   camera.up.set(0, 1, 0);
   camera.lookAt(replay.look);
   camera.fov = fov; replay.snap = false;
   updateTrail(replay.t, a);
+  if (c.mode === 'water') trail.visible = false;          // here the water draws the line
   camera.updateProjectionMatrix();
   camera.userData.sky.position.copy(camera.position);
   replay.blur = 0;
@@ -1259,6 +1319,7 @@ function frame(now) {
   else { updateFlierVisual(dt); updateCamera(dt); }
   if (state !== 'menu' && !paused) updateHud(dt);
   updateParticles(dt);
+  spray.update(replay.active ? dt * replay.rate : window.__pause ? 0 : dt, window.innerHeight * SCENE_DPR);
 
   const flyIntensity = state === 'fly' ? clamp((P.V - 35) / 35, 0, 1) * 0.7 + clamp((40 - (P.pos.y - groundOrWater(P.pos.x, P.pos.z))) / 40, 0, 1) * 0.5 : 0;
   W.update(dt, time, camera, replay.active ? replay.pos : P.pos);
@@ -1293,6 +1354,6 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
-if (params.has('debug')) window.__game = { stepN: (n, dt) => { for (let i = 0; i < n; i++) step(dt); }, P, W, START, get mode() { return MODE; }, renderer, setQuality, nextClip: () => { replay.i = (replay.i + 1) % replay.clips.length; beginClip(); for (let k = 0; k < 20; k++) replayUpdate(0.05); }, get clipCount() { return replay.clips.length; }, get state() { return state; }, groundH, TX, TZ, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
+if (params.has('debug')) window.__game = { stepN: (n, dt) => { for (let i = 0; i < n; i++) { step(dt); if (window.__pause && !replay.active) { stepping = dt; updateFlierVisual(dt); stepping = 0; spray.update(dt, window.innerHeight * SCENE_DPR); } } }, spray, get clips() { return replay.clips; }, get replayT() { return replay.t; }, get replayRate() { return replay.rate; }, gotoClip: i => { replay.i = i; beginClip(); }, P, W, START, get mode() { return MODE; }, renderer, setQuality, nextClip: () => { replay.i = (replay.i + 1) % replay.clips.length; beginClip(); for (let k = 0; k < 20; k++) replayUpdate(0.05); }, get clipCount() { return replay.clips.length; }, get state() { return state; }, groundH, TX, TZ, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
 document.addEventListener('visibilitychange', () => { if (ac) document.hidden ? ac.suspend() : ac.resume(); });
 

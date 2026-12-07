@@ -126,10 +126,39 @@ function detailTexture() {
   return t;
 }
 
+// tiling ripples for the water: the slope (r: along x, g: along z) of a field of little waves, 0.5 = level
+function rippleTexture() {
+  const N = 256, H = new Float32Array(N * N), d = new Uint8Array(N * N * 4);
+  const rnd = (x, y, s) => { let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 1442695041)) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+  const vn = (x, y, p, s) => {
+    const ix = Math.floor(x), iy = Math.floor(y); let fx = x - ix, fy = y - iy;
+    fx = fx * fx * fx * (fx * (fx * 6 - 15) + 10); fy = fy * fy * fy * (fy * (fy * 6 - 15) + 10);
+    const a = rnd(ix % p, iy % p, s), b = rnd((ix + 1) % p, iy % p, s), c = rnd(ix % p, (iy + 1) % p, s), e = rnd((ix + 1) % p, (iy + 1) % p, s);
+    return a + (b - a) * fx + (c - a) * fy + (a - b - c + e) * fx * fy;
+  };
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    let h = 0, a = 1;
+    for (let o = 0, p = 6; o < 4; o++, p *= 2, a *= 0.5) h += (1 - Math.abs(vn(x * p / N, y * p / N, p, 31 + o) * 2 - 1)) * a;      // crests, like wind on a lake
+    H[y * N + x] = h;
+  }
+  let m = 0;
+  const G = new Float32Array(N * N * 2);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    const gx = H[y * N + (x + 1) % N] - H[y * N + (x + N - 1) % N], gy = H[((y + 1) % N) * N + x] - H[((y + N - 1) % N) * N + x];
+    G[(y * N + x) * 2] = gx; G[(y * N + x) * 2 + 1] = gy; m += gx * gx + gy * gy;
+  }
+  m = Math.sqrt(m / (N * N * 2));
+  for (let i = 0; i < N * N; i++) { d[i * 4] = clamp(128 + G[i * 2] / m * 42, 0, 255); d[i * 4 + 1] = clamp(128 + G[i * 2 + 1] / m * 42, 0, 255); d[i * 4 + 2] = 128; d[i * 4 + 3] = 255; }
+  const t = new THREE.DataTexture(d, N, N, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
+  t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;
+  return t;
+}
+
 export async function loadTerrain({ scene, renderer, base = 'data/', onProgress = () => {} }) {
   const meta = await (await fetch(base + 'meta.json')).json();
   onProgress(0.05);
-  const [farB, midB] = await Promise.all([fetchBin(base + 'far.bin'), fetchBin(base + 'mid.bin')]);
+  const [farB, midB, watB] = await Promise.all([fetchBin(base + 'far.bin'), fetchBin(base + 'mid.bin'), meta.water ? fetchBin(base + 'water.bin').catch(() => null) : null]);
   onProgress(0.3);
   const K = meta.k;
   const tileSize = z => WORLD / (1 << z) * K;
@@ -206,19 +235,63 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
     if (worst && wd > 4500) { fine[worst.tj * NX + worst.ti] = undefined; fineCount--; }
   }
 
+  // ---------------- water ----------------
+  // lakes and rivers as a distance field (water.bin: metres to the shore, positive in the water): a fine one over
+  // the core, a coarse one of the lakes over everything. The ground is the water's surface there (the elevation
+  // model has the lakes level); the shader paints it as water, and the game asks waterDist for the pilot's feet.
+  const WAT = watB && (() => {
+    const cw = watB[0] | watB[1] << 8, ch = watB[2] | watB[3] << 8, fw = watB[4] | watB[5] << 8, fh = watB[6] | watB[7] << 8;
+    const core = watB.subarray(8, 8 + cw * ch), farW = watB.subarray(8 + cw * ch, 8 + cw * ch + fw * fh);
+    const tex = (d, w, h) => {
+      const t = new THREE.DataTexture(d, w, h, THREE.RedFormat, THREE.UnsignedByteType);
+      t.unpackAlignment = 1; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true;
+      return t;
+    };
+    // coarse grids of "there is water near here": most tiles have none and skip the water shading altogether
+    const any = (d, w, h, cell) => {
+      const gw = Math.ceil(w / cell), gh = Math.ceil(h / cell), g = new Uint8Array(gw * gh);
+      for (let y = 0; y < h; y++) for (let x = 0, r = y * w, gr = ((y / cell) | 0) * gw; x < w; x++) if (d[r + x] > 112) g[gr + ((x / cell) | 0)] = 1;
+      return { g, gw, gh, cell };
+    };
+    const FS = meta.root.size * meta.root.n;
+    return {
+      core: { d: core, w: cw, h: ch, x0: CX0, z0: CZ0, sx: NX * S15, sz: NY * S15, step: meta.water.stepC, tex: tex(core, cw, ch), any: any(core, cw, ch, 32) },
+      far: { d: farW, w: fw, h: fh, x0: FX0, z0: FZ0, sx: FS, sz: FS, step: meta.water.stepF, tex: tex(farW, fw, fh), any: any(farW, fw, fh, 8) },
+    };
+  })();
+  const sampleField = (F, x, z) => {
+    const fx = clamp((x - F.x0) / F.sx * F.w - 0.5, 0, F.w - 1.001), fz = clamp((z - F.z0) / F.sz * F.h - 0.5, 0, F.h - 1.001);
+    const ix = fx | 0, iz = fz | 0, tx = fx - ix, tz = fz - iz, i = iz * F.w + ix, d = F.d;
+    const a = d[i] + (d[i + 1] - d[i]) * tx, b = d[i + F.w] + (d[i + F.w + 1] - d[i + F.w]) * tx;
+    return (a + (b - a) * tz - 128) * F.step;
+  };
+  // metres into the water (negative: metres to the nearest shore, as far as the field reaches)
+  const waterDist = WAT ? (x, z) => sampleField(inCore(x, z) ? WAT.core : WAT.far, x, z) : () => -99;
+  const fieldHasWater = (F, x0, z0, size) => {
+    const A = F.any, k = F.w / F.sx / A.cell, kz = F.h / F.sz / A.cell;
+    const i0 = Math.max(0, Math.floor((x0 - F.x0) * k - 0.5)), i1 = Math.min(A.gw - 1, Math.floor((x0 + size - F.x0) * k + 0.5));
+    const j0 = Math.max(0, Math.floor((z0 - F.z0) * kz - 0.5)), j1 = Math.min(A.gh - 1, Math.floor((z0 + size - F.z0) * kz + 0.5));
+    for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (A.g[j * A.gw + i]) return true;
+    return false;
+  };
+  const NO_WATER = new THREE.DataTexture(new Uint8Array([0]), 1, 1, THREE.RedFormat, THREE.UnsignedByteType); NO_WATER.needsUpdate = true;
+
   // ---------------- material ----------------
   const ANISO = Math.min(8, renderer.capabilities.getMaxAnisotropy());
-  const SH = { uDetail: { value: detailTexture() }, uAmb: { value: 0.44 }, uSunK: { value: 0.66 } };
+  const SH = { uDetail: { value: detailTexture() }, uRipple: { value: WAT ? rippleTexture() : null }, uAmb: { value: 0.44 }, uSunK: { value: 0.66 }, uTime: { value: 0 },
+    uSun: { value: new THREE.Vector3(0.38, 0.76, 0.52) }, uSkyZ: { value: new THREE.Color('#2c6ac6') }, uSkyH: { value: new THREE.Color('#bcd3e8') }, uSunCol: { value: new THREE.Color('#fff0d6') } };
   function makeMat() {
     const m = new THREE.MeshLambertMaterial();
     m.userData.uvT = { value: new THREE.Vector4(1, 1, 0, 0) };
+    m.userData.wat = { tex: { value: NO_WATER }, t: { value: new THREE.Vector4(1, 1, 0, 0) }, k: { value: 0 } };
     m.onBeforeCompile = function (sh) {
       sh.uniforms.uUvT = this.userData.uvT; Object.assign(sh.uniforms, SH);
+      sh.uniforms.uWater = this.userData.wat.tex; sh.uniforms.uWaterT = this.userData.wat.t; sh.uniforms.uWaterK = this.userData.wat.k;
       sh.vertexShader = sh.vertexShader
         .replace('#include <common>', '#include <common>\nuniform vec4 uUvT; varying vec3 vWPos; varying vec3 vWN;')
         .replace('#include <uv_vertex>', '#include <uv_vertex>\n  vMapUv = uv * uUvT.xy + uUvT.zw; vWPos = position; vWN = normal;');
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform sampler2D uDetail; uniform float uAmb, uSunK; varying vec3 vWPos; varying vec3 vWN;')
+        .replace('#include <common>', '#include <common>\nuniform sampler2D uDetail, uWater, uRipple; uniform float uAmb, uSunK, uWaterK, uTime; uniform vec4 uWaterT; uniform vec3 uSun, uSkyZ, uSkyH, uSunCol; varying vec3 vWPos; varying vec3 vWN;')
         .replace('#include <map_fragment>', `
           vec3 nW = normalize(vWN);
           vec3 col = texture2D(map, vMapUv).rgb;
@@ -252,11 +325,50 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
           float near = 1.0 - smoothstep(30.0, 1100.0, dist);
           float grain = (texture2D(uDetail, vWPos.xz * 0.0071).r - 0.5) * 0.16;
           if (near > 0.0) grain += ((texture2D(uDetail, vWPos.xz * 0.23).r - 0.5) * 0.6 + (texture2D(uDetail, vWPos.xz * 0.041).r - 0.5) * 0.42) * near;      // (far ground does without)
-          col *= 1.0 + grain * (1.0 - steep) * (1.0 - 0.75 * snow);
+          // water: how far into it this point lies (the field), where the ground is level enough to hold it
+          float wsd = 0.0, wat = 0.0;
+          if (uWaterK > 0.0) {
+            wsd = (texture2D(uWater, vWPos.xz * uWaterT.xy + uWaterT.zw).r - 0.50196) * uWaterK;
+            float aa = 0.45 + dist * 0.0016;
+            wat = smoothstep(-aa, aa, wsd) * smoothstep(0.82, 0.94, nW.y);
+          }
+          col *= 1.0 + grain * (1.0 - steep) * (1.0 - 0.75 * snow) * (1.0 - wat);
           diffuseColor.rgb *= col;`)
         .replace('vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;',
           // the photo carries the light of its day already: our sun only models the relief a little, and throws the pilot's shadow
-          'vec3 outgoingLight = diffuseColor.rgb * uAmb + (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) * uSunK;');
+          `vec3 outgoingLight = diffuseColor.rgb * uAmb + (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) * uSunK;
+          if (wat > 0.0) {
+            vec3 V = normalize(cameraPosition - vWPos);
+            // ripples: sheets of little waves drifting across each other, each turned and sized differently so that no
+            // pattern repeats; a river's run downhill with it. Far away they average out (the texture's mip levels)
+            vec2 q = vWPos.xz;
+            float slope = length(nW.xz);
+            vec2 flow = slope > 0.004 ? normalize(nW.xz) * min(1.0, slope * 22.0) : vec2(0.0);
+            vec2 r1 = texture2D(uRipple, q * 0.0171 + uTime * (vec2(0.011, 0.006) + flow * 0.05)).rg - 0.5;
+            vec2 r2 = texture2D(uRipple, mat2(0.766, -0.643, 0.643, 0.766) * q * 0.047 + uTime * (vec2(-0.023, 0.031) + flow * 0.14)).rg - 0.5;
+            vec2 r3 = texture2D(uRipple, mat2(0.259, 0.966, -0.966, 0.259) * q * 0.0031 + uTime * vec2(0.0021, -0.0016)).rg - 0.5;
+            vec2 rip = r1 * 0.85 + mat2(0.766, 0.643, -0.643, 0.766) * r2 * 0.6 + mat2(0.259, -0.966, 0.966, 0.259) * r3 * 0.5;
+            if (dist < 260.0) rip += (texture2D(uRipple, mat2(-0.5, 0.866, -0.866, -0.5) * q * 0.19 + uTime * (vec2(0.07, -0.05) + flow * 0.4)).rg - 0.5) * (0.5 * (1.0 - dist / 260.0));
+            float rough = clamp(length(rip) * 2.2, 0.0, 1.0);
+            vec3 N = normalize(vec3(-rip.x * 0.42, 1.0, -rip.y * 0.42));
+            float nv = max(dot(N, V), 0.0);
+            float fres = 0.02 + 0.98 * pow(1.0 - nv, 5.0);
+            vec3 R = reflect(-V, N); R.y = abs(R.y);
+            vec3 sky = mix(uSkyH, uSkyZ, pow(R.y, 0.45));
+            // the sun on the water: sparks on the ripples close by, a broad sheen where they blur together
+            float sd = max(dot(R, uSun), 0.0), far = smoothstep(150.0, 2500.0, dist);
+            vec3 glint = uSunCol * (pow(sd, mix(520.0, 90.0, far)) * mix(30.0, 2.2, far) + pow(sd, 28.0) * 0.4);
+            // the water's own colour: the photo with its glitter blurred away, deepening away from the shore
+            vec3 body = texture2D(map, vMapUv, 2.5).rgb;
+            float deep = smoothstep(0.0, 30.0, wsd);
+            body = mix(body, vec3(0.018, 0.15, 0.17), 0.32 + 0.36 * deep) * (0.9 - 0.22 * deep);
+            // white water where a river is steep, a thin lighter edge along the shore
+            float foam = smoothstep(0.035, 0.16, slope) * smoothstep(0.42, 0.62, texture2D(uDetail, q * 0.19 + uTime * flow * 0.5).g + r2.x);
+            foam += (1.0 - smoothstep(0.0, 1.3 + r1.x * 2.5, wsd)) * 0.2 * (1.0 - smoothstep(300.0, 1500.0, dist));
+            vec3 wcol = body * (uAmb + uSunK * 1.25) * (1.0 - fres) + sky * fres * 0.92 + glint;
+            wcol = mix(wcol, vec3(0.86, 0.9, 0.92) * (uAmb + uSunK * 1.6), clamp(foam, 0.0, 1.0));
+            outgoingLight = mix(outgoingLight, wcol, wat);
+          }`);
     };
     m.customProgramCacheKey = () => 'real-terrain';
     return m;
@@ -340,7 +452,12 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
     n.minY = lo; n.maxY = hi;
     // which way the tile faces, and how much it is of one piece (1 = a plane)
     { const L = Math.hypot(sx, sy, sz); n.nx = sx / L; n.ny = sy / L; n.nz = sz / L; const f = L / (n1 * n1); n.flat = f * f * f * f; }
-    const mesh = new THREE.Mesh(geo, makeMat());
+    const mat = makeMat();
+    if (WAT) {
+      const F = n.z >= 13 && inCore(cx, cz) ? WAT.core : WAT.far;
+      if (fieldHasWater(F, n.x0, n.z0, n.size)) { const u = mat.userData.wat; u.tex.value = F.tex; u.t.value.set(1 / F.sx, 1 / F.sz, -F.x0 / F.sx, -F.z0 / F.sz); u.k.value = 255 * F.step; }
+    }
+    const mesh = new THREE.Mesh(geo, mat);
     mesh.visible = false; mesh.matrixAutoUpdate = false;        // (no shadow map on the ground: the pilot's shadow is a decal, see main.js)
     group.add(mesh);
     n.mesh = mesh;
@@ -455,6 +572,9 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
 
   const T = {
     meta, heightAt, coarseAt, inCore, fineAt, requestAround, group, stats, tileSize, tileX, tileZ, S15, PX, CX0, CZ0, NX, NY, CN, fine,
+    waterDist, hasWater: !!WAT,
+    setSky(sunDir, sunCol, zenith, horizon) { SH.uSun.value.copy(sunDir); SH.uSunCol.value.copy(sunCol); SH.uSkyZ.value.copy(zenith); SH.uSkyH.value.copy(horizon); },
+    setTime(t) { SH.uTime.value = t; },
     X0: CX0, X1: CX0 + NX * S15, Z0: CZ0, Z1: CZ0 + NY * S15,
     onFine: f => fineListeners.push(f),
     setDetail(t, zmax, fk = 0.9) { tau = t; maxZoom = zmax; farK = fk; },

@@ -17,7 +17,7 @@ export const MAPS = {
     title: 'JUNGFRAU · LAUTERBRUNNEN', short: 'Jungfrau', data: 'data/jungfrau/', exit: 'jungfrau', lz: 'lz_tal', turn: -0.35, ledge: 0,
     treeLine: 2280, leafy: 0.45, houses: 'chalet',
     go: 'Freeflight ins Tal',
-    info: ['🏔️ Absprung auf 4056 m an der Jungfrau, 3250 Höhenmeter bis ins Lauterbrunnental', '🪂 Am Ende: Flare &amp; Schirm auf die Wiese im Talboden (Lichtsäule)'],
+    info: ['🏔️ Absprung auf 4056 m an der Jungfrau, 3250 Höhenmeter bis ins Lauterbrunnental', '🪂 Am Ende: Flare &amp; Schirm auf die Wiese im Talboden (Lichtsäule)', '💦 Lütschine und Bergseen sind echtes Wasser: unter 3 m taucht ein Fuss ein'],
   },
   engadin: {
     title: 'ENGADIN · ZUOZ', short: 'Engadin', data: 'data/engadin/', lz: [-120, 700], best: 'engadin-heli',
@@ -33,7 +33,18 @@ export const MAPS = {
     // a suit a little better than the usual one (best glide 3.6:1 instead of 2.5:1, hands off 3.3:1): the valley is wide
     suit: { CD0: 0.10, k: 0.193, G0: -0.29 },
     goLabel: 'Einsteigen', go: 'Heli-Runde über drei Gipfel · Ziel Zuoz',
-    info: ['🚁 Der Heli fliegt mit 245 km/h seine Runde: Piz Mezzaun → Piz Uter → Piz Arpiglia. Spring ab, wo du willst', '🪂 Landung auf der Wiese am Dorfrand von Zuoz (Lichtsäule)'],
+    info: ['🚁 Der Heli fliegt mit 245 km/h seine Runde: Piz Mezzaun → Piz Uter → Piz Arpiglia. Spring ab, wo du willst', '🪂 Landung auf der Wiese am Dorfrand von Zuoz (Lichtsäule)', '💦 Inn und Bergseen (Lej da Prastinaun am Piz Uter): unter 3 m taucht ein Fuss ein'],
+  },
+  walensee: {
+    title: 'CHURFIRSTEN · WALENSEE', short: 'Walensee', data: 'data/walensee/', exit: 'sputnik', lz: 'lz_see', turn: -0.33, ledge: 0,
+    lzName: 'Seewiese', lz2: { at: 'sennhof', name: 'Sennhof' },
+    // the gorge of the Schattenbach through the wall below the Hinterrugg: its bed from the step at the top to where it opens
+    // the Schattenbach gorge: the lip of the alp above its head, then points along the bed of the slot, which runs south-east and turns south (world x, z)
+    crack: [[-640, -2110], [-540, -2000], [-440, -1900], [-360, -1820], [-320, -1740]],
+    treeLine: 1880, leafy: 0.55, houses: 'chalet',
+    suit: { CD0: 0.10, k: 0.193, G0: -0.29 },          // (the suit of the Engadin: from the Crack it is a long way to the lake)
+    go: 'Sputnik → The Crack → Walensee',
+    info: ['🏔️ Absprung am «Sputnik» auf dem Hinterrugg (2285 m)', '🤘 «The Crack»: der hellblauen Lichtsäule nach, an der Kante steil andrücken, rein in die Schlucht', '🪂 Landung auf der Wiese am See oder, wie die Basejumper, auf dem Sennhof (Lichtsäulen)', '💦 Tief über dem See: unter 3 m taucht ein Fuss ein'],
   },
 };
 export const MAP_ID = (() => {
@@ -51,8 +62,19 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
   const S = T.meta.spots;
   const W = { scene, renderer, sunDir, fog, T, X0: T.X0, X1: T.X1, Z0: T.Z0, Z1: T.Z1, boxes: NONE, gates: NONE, wires: NONE, fences: NONE, traffic: NONE, falls: NONE, SEA_Y: 0 };
   const groundH = W.groundH = W.groundOrWater = T.heightAt;
-  W.isWater = W.inSea = W.inLake = () => false;
-  W.waterName = () => 'Wasser';
+  // water: the ground is its surface (the elevation model has the lakes level), the terrain knows where it is
+  const lakes = T.meta.lakes || [];
+  W.waterDist = T.waterDist;
+  W.isWater = (x, z) => T.waterDist(x, z) > 0;
+  W.inSea = () => false;
+  W.inLake = (x, z) => {
+    if (!(T.waterDist(x, z) > 0)) return false;
+    const y = groundH(x, z);
+    for (const l of lakes) if (Math.abs(l.y - y) < 1.5 + l.range && Math.hypot(l.x - x, l.z - z) < Math.sqrt(l.area) * 4) return true;
+    return false;
+  };
+  W.waterName = (x, z) => W.inLake(x, z) ? 'Wasserlandung im See' : 'Wasserlandung im Fluss';
+  T.setSky(sunDir, new THREE.Color('#fff0d6'), new THREE.Color('#2c6ac6'), fog);
   W.boxesNear = () => NONE;
   W.slopeAt = (x, z) => Math.hypot(groundH(x + 3, z) - groundH(x - 3, z), groundH(x, z + 3) - groundH(x, z - 3)) / 6;
 
@@ -109,9 +131,13 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     }
   }
 
-  // ---------------- landing field ----------------
+  // ---------------- landing fields ----------------
+  // the main one (lz) and, where the map has it, a second one (lz2): rings, a windsock and a column of light each
   W.TX = lx; W.TZ = lz;
-  {
+  W.lzs = [{ x: lx, z: lz, name: MAP.lzName || 'Landeplatz' }];
+  if (MAP.lz2) { const [x2, z2] = S[MAP.lz2.at] || MAP.lz2.at; W.lzs.push({ x: x2, z: z2, name: MAP.lz2.name }); await until(() => T.requestAround(x2, z2, 300)); }
+  W.beams = [];
+  for (const { x: lx, z: lz } of W.lzs) {
     const ring = (r0, r1, color, lift) => {
       const N = 72, pos = [], idx = [];
       for (let i = 0; i <= N; i++) {
@@ -129,18 +155,42 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 6, 6), new THREE.MeshLambertMaterial({ color: '#e8e8e8' })); pole.position.set(lx + 24, gy + 3, lz + 6);
     const sock = new THREE.Mesh(new THREE.ConeGeometry(0.42, 2.4, 10, 1, true), new THREE.MeshLambertMaterial({ color: '#ff6a1f', side: THREE.DoubleSide }));
     sock.rotation.z = Math.PI / 2; sock.position.set(1.25, 2.7, 0); pole.add(sock); scene.add(pole);
-    W.sock = pole;
     // a faint column of light marks the field from far away
-    const beam = new THREE.Mesh(new THREE.CylinderGeometry(7, 7, 520, 20, 1, true), new THREE.ShaderMaterial({
-      transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, uniforms: { uA: { value: 0.3 } },
+    const beam = lightColumn(lx, lz, new THREE.Color(1.0, 0.36, 0.2));
+    W.beams.push({ beam, x: lx, z: lz, sock: pole });
+  }
+
+  // ---------------- the Crack ----------------
+  // gates across the gorge, below its rims: who passes them is in it. A pale column of light stands in its mouth.
+  if (MAP.crack) {
+    W.gates = [];
+    const pts = MAP.crack.map(k => S[k] || k);
+    await until(() => T.requestAround(pts[2][0], pts[2][1], 500));
+    const N = pts.length - 1;
+    for (let i = 1; i <= N; i++) {
+      const [x, z] = pts[i], [px, pz] = pts[i - 1], th = Math.atan2(x - px, z - pz), c = Math.cos(th), sn = Math.sin(th);
+      // in the slot is who flies below the lower of its two rims (the first gate is its mouth: a little above still counts)
+      let rl = -1e9, rr = -1e9;
+      for (let o = 20; o <= 130; o += 10) { rl = Math.max(rl, groundH(x - c * o, z + sn * o)); rr = Math.max(rr, groundH(x + c * o, z - sn * o)); }
+      W.gates.push({ x, z, c, s: sn, hw: 70, y0: groundH(x, z) - 5, y1: Math.min(rl, rr) + (i === 1 ? 20 : -6), done: false,
+        bonus: i === N ? 2500 : i === 1 ? 800 : 500, label: i === N ? 'DURCH DEN CRACK! 🤘' : i === 1 ? 'REIN IN DEN CRACK!' : 'IM CRACK!' });
+    }
+    const [mx, mz] = pts[0], th = Math.atan2(pts[1][0] - mx, pts[1][1] - mz);
+    W.crack = { x: mx, z: mz, y: groundH(mx, mz), fx: Math.sin(th), fz: Math.cos(th), name: MAP.crackName || 'The Crack', beam: lightColumn(mx, mz, new THREE.Color(0.45, 0.85, 1.0), 4, 360) };
+  }
+
+  // a faint column of light marks a place from far away
+  function lightColumn(x, z, color, r = 7, h = 520) {
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 20, 1, true), new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, uniforms: { uA: { value: 0.3 }, uC: { value: color } },
       // far away the column is kept a pixel and a half wide (thinner, it would flicker)
-      vertexShader: 'varying float vY; void main() { vY = uv.y; vec3 p = position; p.xz *= max(1.0, distance(cameraPosition, modelMatrix[3].xyz) * 0.00022); gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0); }',
+      vertexShader: 'varying float vY; void main() { vY = uv.y; vec3 p = position; p.xz *= max(1.0, distance(cameraPosition, modelMatrix[3].xyz) * ' + (0.00154 / r).toFixed(6) + '); gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0); }',
       // (the clamp matters: pow of a value a hair below zero at the top rim is undefined, and the glow pass smeared that into a flickering square)
-      fragmentShader: 'uniform float uA; varying float vY; void main() { float f = clamp(1.0 - vY, 0.0, 1.0); gl_FragColor = vec4(vec3(1.0, 0.36, 0.2) * uA * f * sqrt(f), 1.0); }',
+      fragmentShader: 'uniform float uA; uniform vec3 uC; varying float vY; void main() { float f = clamp(1.0 - vY, 0.0, 1.0); gl_FragColor = vec4(uC * uA * f * sqrt(f), 1.0); }',
     }));
-    beam.position.set(lx, groundH(lx, lz) + 260, lz); beam.renderOrder = 2;
+    beam.position.set(x, groundH(x, z) + h / 2, z); beam.renderOrder = 2;
     scene.add(beam);
-    W.beam = beam;
+    return beam;
   }
 
   // ---------------- trees ----------------
@@ -164,9 +214,13 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     T.update(camera, focus);
     forest.update(camera.position);
     if (houses) houses.update(camera.position);
-    const d = Math.hypot(camera.position.x - lx, camera.position.z - lz);
-    W.beam.material.uniforms.uA.value = 0.34 * Math.min(1, Math.max(0, (d - 140) / 900));   // gone when you are on final
-    W.sock.rotation.y = 0.6 + Math.sin(time * 0.7) * 0.25;
+    for (const f of W.beams) {
+      const d = Math.hypot(camera.position.x - f.x, camera.position.z - f.z);
+      f.beam.material.uniforms.uA.value = 0.34 * Math.min(1, Math.max(0, (d - 140) / 900));   // gone when you are on final
+      f.sock.rotation.y = 0.6 + Math.sin(time * 0.7) * 0.25;
+    }
+    if (W.crack) { const d = Math.hypot(camera.position.x - W.crack.x, camera.position.z - W.crack.z); W.crack.beam.material.uniforms.uA.value = 0.42 * Math.min(1, Math.max(0, (d - 120) / 500)); }
+    T.setTime(time);
     if (heli) heli.spin(dt);
   };
   // let the tiles around the exit sharpen before the first picture (the photos keep coming while you look)

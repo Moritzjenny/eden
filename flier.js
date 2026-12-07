@@ -485,7 +485,8 @@ export function createFlier(scene, opts = {}) {
   }
   // flying and alive: the arms steer before the body banks, every limb works a little against the wind,
   // and in a stall (flail 0..1) there is no air to lean on: arms row, legs pedal, the wings go slack.
-  // o: { sweep, legSpread, turn (bank, -1..1), steer (the arms' part, leads the bank), pin (pitch input -1..1), flutter, flail, speed (0..1.5), t }
+  // o: { sweep, legSpread, turn (bank, -1..1), steer (the arms' part, leads the bank), pin (pitch input -1..1), flutter, flail, speed (0..1.5), t,
+  //      dip (0..1: leg dipLeg reaches down for the water) }
   const wob = (t, s) => Math.sin(t * 1.7 + s) * 0.5 + Math.sin(t * 2.9 + s * 2.3) * 0.3 + Math.sin(t * 4.7 + s * 3.1) * 0.2;
   function fly(o) {
     const t = time = o.t, f = o.flail || 0, turn = o.turn, st = o.steer ?? turn, p = o.pin || 0, sp = o.speed ?? 1;
@@ -510,6 +511,11 @@ export function createFlier(scene, opts = {}) {
         hipX += f * (-0.3 + 0.42 * Math.sin(kick)); hipY += f * 0.1 * Math.sin(t * 7.3 + k);       // pedalling, the legs take turns
         kneeX += f * (0.6 + 0.55 * Math.sin(kick + 1.1)); ankleX -= f * (0.5 + 0.3 * Math.sin(kick));
       }
+      if (o.dip > 0 && k === (o.dipLeg | 0)) {
+        // this leg reaches down for the water: the hip folds, the knee stays straight, the toes point
+        const d = o.dip * o.dip * (3 - 2 * o.dip);
+        hipX += (-1.0 - hipX) * d; hipY += (-0.04 * sx - hipY) * d; kneeX += (0.04 - kneeX) * d; ankleX += (1.25 - ankleX) * d;
+      }
       a.sh.rotation.set(shX, shY, shZ); a.el.rotation.set(0, elY, elZ);
       l.hip.rotation.set(hipX, hipY, 0); l.knee.rotation.set(kneeX, 0, 0); l.ankle.rotation.set(ankleX, 0, 0);
     }
@@ -524,6 +530,13 @@ export function createFlier(scene, opts = {}) {
     const a = arms[k];
     a.sh.updateMatrix(); a.el.updateMatrix(); model.updateMatrix(); pivot.updateMatrix();
     return toModel(a.el, out.set((FORE + 0.07) * a.sx, -0.02, 0)).applyMatrix4(model.matrix).applyMatrix4(pivot.matrix);
+  }
+
+  // the toes of leg k (0 = right, 1 = left), in the frame of the rig
+  function foot(k, out) {
+    const l = legs[k];
+    l.hip.updateMatrix(); l.knee.updateMatrix(); model.updateMatrix(); pivot.updateMatrix();
+    return toModel(l.knee, out.set(0, 0, -SHIN - 0.16)).applyMatrix4(model.matrix).applyMatrix4(pivot.matrix);
   }
 
   // ---- rag doll (the crash): the joints follow seventeen points that are thrown at the terrain in ragdoll.js
@@ -587,7 +600,7 @@ export function createFlier(scene, opts = {}) {
     apply(p = sim.p, t = time) { time = t; ragApply(p); },
   };
   pose(0, 0, 0, 0, true, 0);
-  return { rig, pivot, model, head, pose, poseCanopy, fly, hand, ragdoll };
+  return { rig, pivot, model, head, pose, poseCanopy, fly, hand, foot, ragdoll };
 }
 
 // pivot height above the feet when the pilot stands or hangs upright, and where the risers meet the shoulders (rig units)
