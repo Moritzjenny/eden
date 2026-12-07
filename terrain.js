@@ -250,8 +250,9 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
           }
           // grain of the ground close to the eye
           float near = 1.0 - smoothstep(30.0, 1100.0, dist);
-          float g1 = texture2D(uDetail, vWPos.xz * 0.23).r, g2 = texture2D(uDetail, vWPos.xz * 0.041).r, g3 = texture2D(uDetail, vWPos.xz * 0.0071).r;
-          col *= 1.0 + ((g1 - 0.5) * 0.6 * near + (g2 - 0.5) * 0.42 * near + (g3 - 0.5) * 0.16) * (1.0 - steep) * (1.0 - 0.75 * snow);
+          float grain = (texture2D(uDetail, vWPos.xz * 0.0071).r - 0.5) * 0.16;
+          if (near > 0.0) grain += ((texture2D(uDetail, vWPos.xz * 0.23).r - 0.5) * 0.6 + (texture2D(uDetail, vWPos.xz * 0.041).r - 0.5) * 0.42) * near;      // (far ground does without)
+          col *= 1.0 + grain * (1.0 - steep) * (1.0 - 0.75 * snow);
           diffuseColor.rgb *= col;`)
         .replace('vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;',
           // the photo carries the light of its day already: our sun only models the relief a little, and throws the pilot's shadow
@@ -340,7 +341,7 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
     // which way the tile faces, and how much it is of one piece (1 = a plane)
     { const L = Math.hypot(sx, sy, sz); n.nx = sx / L; n.ny = sy / L; n.nz = sz / L; const f = L / (n1 * n1); n.flat = f * f * f * f; }
     const mesh = new THREE.Mesh(geo, makeMat());
-    mesh.receiveShadow = true; mesh.visible = false; mesh.matrixAutoUpdate = false;
+    mesh.visible = false; mesh.matrixAutoUpdate = false;        // (no shadow map on the ground: the pilot's shadow is a decal, see main.js)
     group.add(mesh);
     n.mesh = mesh;
     stats.built++;
@@ -349,8 +350,10 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
     if (n.kids) { for (const k of n.kids) dispose(k); n.kids = null; }
     if (n.mesh) { group.remove(n.mesh); n.mesh.geometry.dispose(); n.mesh.material.dispose(); n.mesh = null; stats.built--; }
     if (n.tex && n.z > ZR) { n.tex.dispose(); stats.tex--; }
-    if (n.img) { n.img.onload = n.img.onerror = null; n.img.src = ''; n.img = null; texActive--; }
+    const loading = n.texState === 1;
     n.tex = null; n.texState = 0;
+    if (loading) { if (n.ctl) n.ctl.abort(); else if (n.img) { n.img.onload = n.img.onerror = null; n.img.src = ''; n.img = null; texActive--; } }
+    if (n.bmp) { if (n.bmp.close) n.bmp.close(); n.bmp = null; }
   }
 
   // ---------------- photos ----------------
@@ -363,13 +366,35 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
     t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = true; t.anisotropy = ANISO; t.needsUpdate = true;
     return t;
   }
+  // photos are fetched and decoded off the main thread; the frame loop uploads a couple per frame
+  const canBitmap = typeof createImageBitmap === 'function' && typeof AbortController === 'function';
+  const texReady = [];
   function loadTex(n) {
     n.texState = 1; texActive++;
-    const img = n.img = new Image();
-    img.crossOrigin = 'anonymous'; img.decoding = 'async';
-    img.onload = () => { n.img = null; texActive--; n.tex = setupTex(new THREE.Texture(img)); n.texState = 2; stats.tex++; stats.texLoaded++; };
-    img.onerror = () => { n.img = null; texActive--; n.texState = 3; n.texRetry = frame + 600; stats.texFail++; };
-    img.src = texUrl(n);
+    const done = src => {
+      texActive--; n.ctl = n.img = null;
+      if (n.texState !== 1) { if (src && src.close) src.close(); return; }          // the tile has gone meanwhile
+      if (src) { n.bmp = src; texReady.push(n); } else { n.texState = 3; n.texRetry = frame + 600; stats.texFail++; }
+    };
+    if (canBitmap) {
+      const ctl = n.ctl = new AbortController();
+      fetch(texUrl(n), { mode: 'cors', signal: ctl.signal }).then(r => { if (!r.ok) throw new Error('photo'); return r.blob(); }).then(b => createImageBitmap(b)).then(done, () => done(null));
+    } else {
+      const img = n.img = new Image();
+      img.crossOrigin = 'anonymous'; img.decoding = 'async';
+      img.onload = () => done(img); img.onerror = () => done(null);
+      img.src = texUrl(n);
+    }
+  }
+  function uploadPhotos(max) {
+    for (let u = 0; u < max && texReady.length;) {
+      const n = texReady.shift(), src = n.bmp;
+      n.bmp = null;
+      if (n.texState !== 1 || !src) { if (src && src.close) src.close(); continue; }
+      n.tex = setupTex(new THREE.Texture(src));
+      if (src.close) n.tex.onUpdate = t => { src.close(); t.onUpdate = null; };       // once on the GPU the decoded copy can go
+      n.texState = 2; stats.tex++; stats.texLoaded++; u++;
+    }
   }
   // the photo a node shows: its own, or the part of the nearest ancestor's that covers it
   const _t = new THREE.Vector4();
@@ -395,7 +420,7 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
   onProgress(0.5);
 
   const cam = new THREE.Vector3(), frustum = new THREE.Frustum(), pm = new THREE.Matrix4(), wide = new THREE.PerspectiveCamera(), box = new THREE.Box3();
-  let tau = 0.4, tanF = 1, buildQ = [], shownNow = [], shownLast = [], maxZoom = MAXZ, pending = 0, now = 0, keep = 3500;
+  let tau = 0.4, tanF = 1, buildQ = [], shownNow = [], shownLast = [], maxZoom = MAXZ, pending = 0, now = 0, keep = 8000, farK = 0.9;
   function visit(n) {
     n.seen = now;
     const dx = Math.max(n.x0 - cam.x, 0, cam.x - n.x0 - n.size), dz = Math.max(n.z0 - cam.z, 0, cam.z - n.z0 - n.size), dy = Math.max(n.minY - cam.y, 0, cam.y - n.maxY);
@@ -407,7 +432,8 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
     const vx = n.x0 + n.size / 2 - cam.x, vy = (n.minY + n.maxY) / 2 - cam.y, vz = n.z0 + n.size / 2 - cam.z;
     const facing = Math.abs(vx * n.nx + vy * n.ny + vz * n.nz) / Math.max(1, Math.hypot(vx, vy, vz));
     const k = n.size / (d * tanF) * (1 - 0.62 * (1 - facing) * n.flat);
-    if (n.z < zmax && k > (inView ? tau : tau * 4)) {
+    const fat = 1 + farK * clamp((d - 2500) / 9000, 0, 1);       // far away a coarser tile will do: the haze hides it
+    if (n.z < zmax && k > (inView ? tau : tau * 4) * fat) {
       if (!n.kids) n.kids = [new Node(n.z + 1, n.tx * 2, n.ty * 2, n), new Node(n.z + 1, n.tx * 2 + 1, n.ty * 2, n), new Node(n.z + 1, n.tx * 2, n.ty * 2 + 1, n), new Node(n.z + 1, n.tx * 2 + 1, n.ty * 2 + 1, n)];
       let ready = true;
       for (const c of n.kids) if (!c.mesh) { ready = false; c.seen = now; c.prio = k; buildQ.push(c); }
@@ -431,9 +457,10 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
     meta, heightAt, coarseAt, inCore, fineAt, requestAround, group, stats, tileSize, tileX, tileZ, S15, PX, CX0, CZ0, NX, NY, CN, fine,
     X0: CX0, X1: CX0 + NX * S15, Z0: CZ0, Z1: CZ0 + NY * S15,
     onFine: f => fineListeners.push(f),
-    setDetail(t, zmax) { tau = t; maxZoom = zmax; },
+    setDetail(t, zmax, fk = 0.9) { tau = t; maxZoom = zmax; farK = fk; },
     setShade(amb, sunK) { SH.uAmb.value = amb; SH.uSunK.value = sunK; },
     get pending() { return pending + buildQ.length; },
+    get photosPending() { return texQ.length + texActive + texReady.length; },
     get fineLoading() { return fineLoading; },
     // follow the camera; focus = the pilot (the fine elevation around him is kept loaded for the collision)
     update(camera, focus) {
@@ -458,13 +485,14 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
         build(n);
         if (performance.now() - t0 > 5) break;
       }
+      uploadPhotos(2);
       if (texQ.length && texActive < 8) {
         texQ.sort((a, b) => b.prio - a.prio);
         for (const n of texQ) { if (texActive >= 8) break; if (n.texState === 0 || n.texState === 3) loadTex(n); }
       }
       if (focus) { if (frame % 20 === 0) requestAround(focus.x, focus.z, 2300); if (frame % 120 === 60) evictFine(focus.x, focus.z); }
       // tiles out of use are kept a few seconds (a turn of the head brings them back); fewer when memory fills up
-      if (frame % 60 === 0) { keep = stats.tex > 300 ? 1200 : 3500; for (const r of roots) prune(r); }
+      if (frame % 60 === 0) { keep = stats.tex > 380 ? 1500 : stats.tex > 300 ? 4000 : 8000; for (const r of roots) prune(r); }
     },
   };
   return T;

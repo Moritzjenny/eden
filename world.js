@@ -4,15 +4,40 @@ import { buildForest } from './forest.js';
 import { loadBuildings } from './buildings.js';
 
 // ============================================================
-//  The world: the real Jungfrau region (swisstopo elevation + aerial photos), the trees standing
-//  on it, the exit board high on the Jungfrau and the landing field in the Lauterbrunnen valley.
+//  The world: a real piece of the Alps (swisstopo elevation + aerial photos), the trees and houses
+//  standing on it, the exit board high on the mountain and the landing field in the valley.
 // ============================================================
+
+// exit / lz: a named spot of the map's meta.json or [x, z]; turn: board heading relative to the line to the
+// landing field; ledge: length of a rock spur built out from the slope where the mountain has no wall to jump off
+export const MAPS = {
+  jungfrau: {
+    title: 'JUNGFRAU · LAUTERBRUNNEN', short: 'Jungfrau', data: 'data/jungfrau/', exit: 'jungfrau', lz: 'lz_tal', turn: -0.35, ledge: 0,
+    treeLine: 2280, leafy: 0.45, houses: 'chalet',
+    go: 'Freeflight ins Tal',
+    info: ['🏔️ Absprung auf 4056 m an der Jungfrau, 3250 Höhenmeter bis ins Lauterbrunnental', '🪂 Am Ende: Flare &amp; Schirm auf die Wiese im Talboden (Lichtsäule)'],
+  },
+  engadin: {
+    title: 'ENGADIN · PIZ MEZZAUN', short: 'Engadin', data: 'data/engadin/', exit: [436, 3630], lz: [1965, -745], turn: 0, ledge: 26,
+    treeLine: 2380, leafy: 0.06, houses: 'engadin',
+    // a real suit (2.5:1) comes down in the valley before Zuoz: this map flies a suit that glides about 6:1
+    suit: { CD0: 0.0645, k: 0.1008, G0: -0.18 },
+    go: 'Über Zuoz nach S-chanf',
+    info: ['🏔️ Absprung auf 2953 m am Piz Mezzaun, an Zuoz vorbei, 1280 Höhenmeter bis S-chanf', '🪂 Das Tal ist flach: Höhe einteilen! Landung auf der Wiese vor S-chanf (Lichtsäule)'],
+  },
+};
+export const MAP_ID = (() => {
+  let q = null, s = null;
+  try { q = new URLSearchParams(location.search).get('map'); s = localStorage.getItem('wingsuit-map'); } catch (e) {}
+  return MAPS[q] ? q : MAPS[s] ? s : 'jungfrau';
+})();
+export const MAP = MAPS[MAP_ID];
 
 const NONE = [];
 const until = (fn, ms = 40) => new Promise(res => { const tick = () => (fn() ? res() : setTimeout(tick, ms)); tick(); });
 
 export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = () => {} }) {
-  const T = await loadTerrain({ scene, renderer, onProgress: p => onProgress(p * 0.6) });
+  const T = await loadTerrain({ scene, renderer, base: MAP.data, onProgress: p => onProgress(p * 0.6) });
   const S = T.meta.spots;
   const W = { scene, renderer, sunDir, fog, T, X0: T.X0, X1: T.X1, Z0: T.Z0, Z1: T.Z1, boxes: NONE, gates: NONE, wires: NONE, fences: NONE, traffic: NONE, falls: NONE, SEA_Y: 0 };
   const groundH = W.groundH = W.groundOrWater = T.heightAt;
@@ -22,18 +47,19 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
   W.slopeAt = (x, z) => Math.hypot(groundH(x + 3, z) - groundH(x - 3, z), groundH(x, z + 3) - groundH(x, z - 3)) / 6;
 
   // the fine elevation around the exit and the landing field has to be there before anybody stands on it
-  const [ex, ez] = S.jungfrau, [lx, lz] = S.lz_tal;
+  const [ex, ez] = S[MAP.exit] || MAP.exit, [lx, lz] = S[MAP.lz] || MAP.lz;
   let asked = 0;
   await until(() => { asked++; const a = T.requestAround(ex, ez, 1500), b = T.requestAround(lx, lz, 450); onProgress(Math.min(0.95, 0.6 + asked * 0.01)); return a && b; });
 
   // ---------------- exit: a board over the edge ----------------
   // the wall below the spot falls to the north, the valley lies north-west: the board points in between.
   // It is anchored on the lip, where the ground starts to drop away
-  const hLZ = Math.atan2(lx - ex, lz - ez), h = hLZ - 0.35, fx = Math.sin(h), fz = Math.cos(h);
-  let lip = -40;
-  for (; lip < 20; lip += 0.5) if (groundH(ex + fx * (lip + 2.5), ez + fz * (lip + 2.5)) < groundH(ex + fx * lip, ez + fz * lip) - 3.5) break;
+  const hLZ = Math.atan2(lx - ex, lz - ez), h = hLZ + MAP.turn, fx = Math.sin(h), fz = Math.cos(h);
+  let lip = -40, topY = 0;
+  if (MAP.ledge) { lip = MAP.ledge; topY = groundH(ex, ez) + 0.4; buildLedge(scene, groundH, ex, ez, fx, fz, MAP.ledge, topY); }
+  else for (; lip < 20; lip += 0.5) if (groundH(ex + fx * (lip + 2.5), ez + fz * (lip + 2.5)) < groundH(ex + fx * lip, ez + fz * lip) - 3.5) break;
   const bx = ex + fx * (lip - 0.5), bz = ez + fz * (lip - 0.5);
-  const deckY = groundH(bx, bz) + 0.35;
+  const deckY = (MAP.ledge ? topY : groundH(bx, bz)) + 0.35;
   const START = W.START = { x: bx + fx * 2.2, y: deckY, z: bz + fz * 2.2, h };
   // a point in the frame of the exit: lx to the side, ly up, lz ahead
   W.fromExit = (v, px, py, pz) => v.set(START.x + px * fz + pz * fx, START.y + py, START.z - px * fx + pz * fz);
@@ -50,7 +76,7 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     g.position.set(bx, deckY, bz); g.rotation.y = h;
     scene.add(g);
     // a little flag beside the board
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 3.2, 6), steel); pole.position.set(bx - fz * 1.6 - fx * 2.5, groundH(bx - fz * 1.6 - fx * 2.5, bz + fx * 1.6 - fz * 2.5) + 1.6, bz + fx * 1.6 - fz * 2.5);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 3.2, 6), steel); pole.position.set(bx - fz * 1.6 - fx * 2.5, (MAP.ledge ? topY : groundH(bx - fz * 1.6 - fx * 2.5, bz + fx * 1.6 - fz * 2.5)) + 1.6, bz + fx * 1.6 - fz * 2.5);
     const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.7), new THREE.MeshLambertMaterial({ color: '#e0252b', side: THREE.DoubleSide }));
     flag.geometry.translate(0.55, 0, 0); flag.position.set(0, 1.2, 0);
     pole.add(flag); scene.add(pole);
@@ -81,8 +107,10 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     // a faint column of light marks the field from far away
     const beam = new THREE.Mesh(new THREE.CylinderGeometry(7, 7, 520, 20, 1, true), new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, uniforms: { uA: { value: 0.3 } },
-      vertexShader: 'varying float vY; void main() { vY = uv.y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-      fragmentShader: 'uniform float uA; varying float vY; void main() { gl_FragColor = vec4(vec3(1.0, 0.36, 0.2) * uA * pow(1.0 - vY, 1.6), 1.0); }',
+      // far away the column is kept a pixel and a half wide (thinner, it would flicker)
+      vertexShader: 'varying float vY; void main() { vY = uv.y; vec3 p = position; p.xz *= max(1.0, distance(cameraPosition, modelMatrix[3].xyz) * 0.00022); gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0); }',
+      // (the clamp matters: pow of a value a hair below zero at the top rim is undefined, and the glow pass smeared that into a flickering square)
+      fragmentShader: 'uniform float uA; varying float vY; void main() { float f = clamp(1.0 - vY, 0.0, 1.0); gl_FragColor = vec4(vec3(1.0, 0.36, 0.2) * uA * f * sqrt(f), 1.0); }',
     }));
     beam.position.set(lx, groundH(lx, lz) + 260, lz); beam.renderOrder = 2;
     scene.add(beam);
@@ -90,20 +118,21 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
   }
 
   // ---------------- trees ----------------
-  const forest = buildForest(W, T);
+  const forest = buildForest(W, T, MAP);
   W.forNearObs = forest.forNear;
   W.forest = forest;
 
   // ---------------- houses ----------------
-  const houses = await loadBuildings(W, T);
+  const houses = await loadBuildings(W, T, MAP.data, MAP.houses);
   if (houses) W.boxesNear = houses.boxesNear;
 
-  const Q = [[0.4, 18, 1400, 200], [0.47, 18, 1150, 170], [0.56, 17, 950, 140], [0.7, 17, 750, 110]];
-  W.setQuality = l => { const q = Q[l]; T.setDetail(q[0], q[1]); forest.setRange(q[2], q[3]); };
+  // per quality: tile error, finest zoom, tree range, radius of the mid-detail trees, radius of the card trees, extra coarseness far away
+  const Q = [[0.4, 18, 1400, 200, 150, 0.9], [0.47, 18, 1150, 170, 120, 1.1], [0.56, 17, 950, 140, 90, 1.3], [0.7, 17, 750, 110, 0, 1.6]];
+  W.setQuality = l => { const q = Q[l]; T.setDetail(q[0], q[1], q[5]); forest.setRange(q[2], q[3], q[4]); if (houses) houses.setRange(l < 2 ? 2600 : 1900); };
   W.setQuality(0);
 
   // tiles still on their way (the menu shows the valley sharpening)
-  W.loading = () => T.pending + T.fineLoading;
+  W.loading = () => T.pending + T.fineLoading + T.photosPending;
   W.stats = () => ({ tiles: T.stats.shown, built: T.stats.built, photos: T.stats.tex, loaded: T.stats.texLoaded, failed: T.stats.texFail, ...forest.stats(), ...(houses ? houses.stats() : {}) });
   W.update = (dt, time, camera, focus) => {
     T.update(camera, focus);
@@ -123,4 +152,41 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
   }
   onProgress(1);
   return W;
+}
+
+// a spur of rock built out from the slope, flat on top, for mountains that have no wall to jump off
+function buildLedge(scene, groundH, ex, ez, fx, fz, L, topY) {
+  const pos = [], idx = [], rx = fz, rz = -fx;                 // right of the heading
+  const hash = (a, b) => { const v = Math.sin(a * 127.1 + b * 311.7) * 43758.5453; return v - Math.floor(v); };
+  const N = Math.ceil(L / 2.6) + 4, RING = 8;
+  for (let i = 0; i <= N; i++) {
+    const s = -9 + (L + 9 + 1.6) * i / N, t = Math.max(0, s) / L;       // metres along the spur (it starts inside the hill)
+    const w = 5.6 - 2.9 * t, cx = ex + fx * s, cz = ez + fz * s;
+    const under = topY - (1.8 + (L - Math.min(s, L)) * 0.62);            // a wedge: deep in the hill at its root, thin at the tip
+    // cross-section: flat top, sides leaning in, a keel below
+    const ring = [[-w, 0], [-w * 0.55, 0], [w * 0.55, 0], [w, 0], [w * 1.05, -1.4], [w * 0.45, 1], [-w * 0.45, 1], [-w * 1.05, -1.4]];
+    ring.forEach(([u, v], k) => {
+      const top = v === 0, j = top ? 0.12 : 1;
+      const uu = u + (hash(i * 7 + k, 3.1) - 0.5) * 1.3 * j, y = v === 1 ? under - hash(i, k) * 1.5 : topY + v + (hash(i * 3 + k, 9.7) - 0.5) * (top ? 0.16 : 1.2);
+      const ss = s + (hash(i + k * 5, 1.7) - 0.5) * 1.1 * j;
+      pos.push(ex + fx * ss + rx * uu, y, ez + fz * ss + rz * uu);
+    });
+    if (i < N) for (let k = 0; k < RING; k++) { const a = i * RING + k, b = i * RING + (k + 1) % RING, c = a + RING, d = b + RING; idx.push(a, c, b, b, c, d); }
+  }
+  const tip = pos.length / 3, o = N * RING;
+  pos.push(ex + fx * (L + 2.6), topY - 1.2, ez + fz * (L + 2.6));
+  for (let k = 0; k < RING; k++) idx.push(o + k, tip, o + (k + 1) % RING);
+  let g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx);
+  g = g.toNonIndexed(); g.computeVertexNormals();                // faceted, like broken rock
+  const col = new Float32Array(g.attributes.position.count * 3), P = g.attributes.position, Nn = g.attributes.normal;
+  for (let i = 0; i < P.count; i += 3) {
+    const up = Nn.getY(i), v = 0.78 + hash(i, 5.5) * 0.3, c = up > 0.8 ? [0.47, 0.46, 0.42] : [0.40, 0.385, 0.36];
+    for (let k = 0; k < 3; k++) { col[(i + k) * 3] = c[0] * v; col[(i + k) * 3 + 1] = c[1] * v; col[(i + k) * 3 + 2] = c[2] * v; }
+  }
+  g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+  m.receiveShadow = true;
+  scene.add(m);
+  return m;
 }

@@ -6,9 +6,24 @@ R_EARTH = 6378137.0
 WORLD = 2 * math.pi * R_EARTH
 UA = {'User-Agent': 'Mozilla/5.0 (compatible; terrain-tool)'}
 
-# the area: LV95 box of the high-resolution core (km), and the origin of the game world
-CORE = (2628, 1150, 2648, 1167)
-LAT0, LON0 = 46.5935, 7.9090          # Lauterbrunnen; world x = east, z = south, in ground metres
+# the maps: LV95 box of the high-resolution core (km), origin of the game world (x = east, z = south, ground metres),
+# and named places (LV95) that end up in meta.json. Choose one with the environment variable MAP.
+MAPS = {
+    'jungfrau': {
+        'core': (2628, 1150, 2648, 1167), 'origin': (46.5935, 7.9090),          # Lauterbrunnen
+        'spots': [('jungfrau', 2640260, 1154440), ('eiger', 2643130, 1158650), ('lz_tal', 2636250, 1158900), ('lauterbrunnen', 2635950, 1160300),
+                  ('wengen', 2637250, 1161600), ('muerren', 2634700, 1156500), ('grindelwald', 2645700, 1163700), ('eigergipfel', 2643440, 1158640),
+                  ('moench', 2642830, 1156510), ('jungfraugipfel', 2640190, 1154070)],
+    },
+    'engadin': {
+        'core': (2787, 1155, 2799, 1171), 'origin': (46.6025, 9.9597),          # Zuoz
+        'spots': [('mezzaun', 2793611, 1160836), ('zuoz', 2793270, 1164217), ('s-chanf', 2795318, 1165366), ('lapunt', 2790900, 1161600), ('madulain', 2791500, 1162600)],
+    },
+}
+MAP = os.environ.get('MAP', 'jungfrau')
+CORE = MAPS[MAP]['core']
+SPOTS = MAPS[MAP]['spots']
+LAT0, LON0 = MAPS[MAP]['origin']
 K = math.cos(math.radians(LAT0))      # ground metres per mercator metre
 
 

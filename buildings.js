@@ -5,34 +5,121 @@ import { hash2 } from './util.js';
 // ============================================================
 //  Houses: every building of the official survey stands where the real one does - a box of its
 //  size and direction under a gable roof in the colour its roof has on the aerial photo.
-//  Chalets get a plastered base and dark timber above, sheds are all timber, hotels are plastered.
+//  The walls carry a painted facade, one window bay per 3.2 m and one row per storey:
+//  'chalet'  - plastered base, dark timber above with windows and balconies, sheds all timber, hotels plastered
+//  'engadin' - thick whitewashed walls with small deep windows in painted frames, timber barns
 //  Built per map tile around the camera; the same boxes are what the pilot can hit.
 // ============================================================
 
 const lin = v => Math.pow(v / 255, 2.2);
-const PLASTER = [0.72, 0.68, 0.6], NONE = [];
+const NONE = [], ROWS = 8, BAY = 3.2, STOREY = 2.7;
+const R_PLASTER_WIN = 0, R_TIMBER_WIN = 1, R_TIMBER = 2, R_PLASTER = 3, R_ENGADIN = 4, R_ROOF = 5, R_BALCONY = 6, R_BOARDS = 7;
+const VROW = r => [1 - (r + 1) / ROWS + 0.006, 1 - r / ROWS - 0.006];
 
-export async function loadBuildings(W, T, base = 'data/') {
+// the facades: one bay wide (repeats along the wall), one row per kind of storey
+function paintFacades() {
+  const S = 128, c = document.createElement('canvas'); c.width = S; c.height = S * ROWS;
+  const g = c.getContext('2d');
+  let seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 2147483646; };
+  const row = (r, fn) => { g.save(); g.translate(0, r * S); g.beginPath(); g.rect(0, 0, S, S); g.clip(); fn(); g.restore(); };
+  const speckle = (n, a) => { for (let i = 0; i < n; i++) { g.fillStyle = rnd() < 0.5 ? `rgba(0,0,0,${a * rnd()})` : `rgba(255,255,255,${a * rnd()})`; g.fillRect(rnd() * S, rnd() * S, 1 + rnd() * 3, 1 + rnd() * 2); } };
+  const plaster = col => { g.fillStyle = col; g.fillRect(0, 0, S, S); speckle(260, 0.07); const gr = g.createLinearGradient(0, 0, 0, S); gr.addColorStop(0, 'rgba(0,0,0,0.10)'); gr.addColorStop(0.12, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(0,0,0,0.05)'); g.fillStyle = gr; g.fillRect(0, 0, S, S); };
+  const beams = () => {                       // horizontal squared logs, sun-burnt
+    for (let y = 0; y < S; y += 16) {
+      const v = 0.82 + rnd() * 0.36; g.fillStyle = `rgb(${84 * v | 0},${64 * v | 0},${48 * v | 0})`; g.fillRect(0, y, S, 16);
+      g.fillStyle = 'rgba(20,10,4,0.55)'; g.fillRect(0, y + 14, S, 2);
+      g.fillStyle = 'rgba(255,220,170,0.10)'; g.fillRect(0, y, S, 2);
+      for (let i = 0; i < 9; i++) { g.fillStyle = `rgba(30,16,8,${0.1 + rnd() * 0.16})`; g.fillRect(rnd() * S, y + 3 + rnd() * 9, 8 + rnd() * 30, 1); }
+    }
+  };
+  const boards = () => {                      // upright boards of a barn
+    for (let x = 0; x < S; x += 16) {
+      const v = 0.8 + rnd() * 0.4; g.fillStyle = `rgb(${80 * v | 0},${62 * v | 0},${48 * v | 0})`; g.fillRect(x, 0, 16, S);
+      g.fillStyle = 'rgba(16,8,4,0.6)'; g.fillRect(x + 14.5, 0, 1.5, S);
+      for (let i = 0; i < 6; i++) { g.fillStyle = `rgba(30,16,8,${0.08 + rnd() * 0.14})`; g.fillRect(x + 2 + rnd() * 10, rnd() * S, 1, 10 + rnd() * 40); }
+    }
+  };
+  const pane = (x, y, w, h, frame, bars) => {
+    g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(x - 3, y - 3, w + 6, h + 7);                      // reveal
+    g.fillStyle = frame; g.fillRect(x - 2, y - 2, w + 4, h + 4);
+    const gr = g.createLinearGradient(x, y, x + w, y + h); gr.addColorStop(0, '#2a3a4a'); gr.addColorStop(0.45, '#15202c'); gr.addColorStop(0.5, '#4a6278'); gr.addColorStop(0.58, '#18232f'); gr.addColorStop(1, '#0e151d');
+    g.fillStyle = gr; g.fillRect(x, y, w, h);
+    g.fillStyle = frame;
+    if (bars) { g.fillRect(x + w / 2 - 1, y, 2, h); g.fillRect(x, y + h * 0.42, w, 2); }
+  };
+  const shutters = (x, y, w, h, col) => { for (const sx of [x - w - 3, x + 3]) { g.fillStyle = col; g.fillRect(sx, y, w, h); g.fillStyle = 'rgba(0,0,0,0.25)'; for (let yy = y + 3; yy < y + h - 2; yy += 5) g.fillRect(sx + 1.5, yy, w - 3, 1.5); } };
+  const flowers = (x, y, w) => { g.fillStyle = '#3a2a1c'; g.fillRect(x, y, w, 6); for (let i = 0; i < w / 2.2; i++) { g.fillStyle = ['#c8262c', '#e0444a', '#d9357a', '#3f7a2c', '#4c8f34'][(rnd() * 5) | 0]; g.beginPath(); g.arc(x + rnd() * w, y - 1 + rnd() * 4, 1.6 + rnd() * 1.6, 0, 6.3); g.fill(); } };
+
+  row(R_PLASTER_WIN, () => { plaster('#e2dccf'); pane(44, 36, 40, 54, '#f4f1ea', true); shutters(44, 34, 13, 58, '#3d6a4b'); shutters(101, 34, 13, 58, '#3d6a4b'); g.fillStyle = '#b9b2a4'; g.fillRect(38, 93, 52, 4); });
+  row(R_TIMBER_WIN, () => { beams(); pane(42, 34, 44, 46, '#efe9dc', true); shutters(42, 33, 12, 48, '#5b2f22'); shutters(100, 33, 12, 48, '#5b2f22'); flowers(40, 86, 48); });
+  row(R_TIMBER, () => { beams(); });
+  row(R_PLASTER, () => { plaster('#e2dccf'); });
+  row(R_ENGADIN, () => {
+    plaster('#ece6da');
+    // a small window deep in a funnel of wall, a painted frame around it
+    const x = 46, y = 36, w = 32, h = 42, o = 13;
+    g.fillStyle = '#d6cfc0'; g.beginPath(); g.moveTo(x - o, y - o); g.lineTo(x + w + o, y - o); g.lineTo(x + w + o, y + h + o); g.lineTo(x - o, y + h + o); g.closePath(); g.fill();
+    g.fillStyle = 'rgba(0,0,0,0.20)'; g.beginPath(); g.moveTo(x - o, y - o); g.lineTo(x + w + o, y - o); g.lineTo(x + w, y); g.lineTo(x, y); g.closePath(); g.fill();
+    g.fillStyle = 'rgba(0,0,0,0.11)'; g.beginPath(); g.moveTo(x - o, y - o); g.lineTo(x, y); g.lineTo(x, y + h); g.lineTo(x - o, y + h + o); g.closePath(); g.fill();
+    g.fillStyle = 'rgba(255,255,255,0.22)'; g.beginPath(); g.moveTo(x - o, y + h + o); g.lineTo(x + w + o, y + h + o); g.lineTo(x + w, y + h); g.lineTo(x, y + h); g.closePath(); g.fill();
+    g.strokeStyle = '#8d8778'; g.lineWidth = 1.6; g.strokeRect(x - o - 4, y - o - 4, w + 2 * o + 8, h + 2 * o + 8);
+    g.strokeStyle = 'rgba(120,112,98,0.7)'; g.lineWidth = 1; g.strokeRect(x - o - 8, y - o - 8, w + 2 * o + 16, h + 2 * o + 16);
+    for (const [cx, cy] of [[x - o - 8, y - o - 8], [x + w + o + 8, y - o - 8], [x - o - 8, y + h + o + 8], [x + w + o + 8, y + h + o + 8]]) { g.fillStyle = '#8d8778'; g.fillRect(cx - 2.5, cy - 2.5, 5, 5); }
+    pane(x, y, w, h, '#6b4a32', true);
+  });
+  row(R_ROOF, () => {                          // courses of shingles / slabs, light: the colour comes from the photo
+    g.fillStyle = '#d9d9d9'; g.fillRect(0, 0, S, S);
+    for (let y = 0, k = 0; y < S; y += 16, k++) {
+      for (let x = (k % 2) * 8 - 16; x < S; x += 16) { const v = 196 + rnd() * 58 | 0; g.fillStyle = `rgb(${v},${v},${v})`; g.fillRect(x, y, 15, 16); }
+      const gr = g.createLinearGradient(0, y, 0, y + 16); gr.addColorStop(0, 'rgba(0,0,0,0.30)'); gr.addColorStop(0.25, 'rgba(0,0,0,0)'); gr.addColorStop(1, 'rgba(255,255,255,0.10)');
+      g.fillStyle = gr; g.fillRect(0, y, S, 16);
+    }
+  });
+  row(R_BALCONY, () => {
+    beams(); pane(20, 26, 30, 62, '#efe9dc', false); pane(74, 30, 36, 40, '#efe9dc', true);
+    g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(0, 76, S, 10);                                  // shade under the rail
+    g.fillStyle = '#6a4a33'; g.fillRect(0, 70, S, 7);
+    for (let x = 2; x < S; x += 8) { g.fillStyle = rnd() < 0.5 ? '#5d4130' : '#6b4b36'; g.fillRect(x, 77, 5.5, 42); }
+    g.fillStyle = '#4a3324'; g.fillRect(0, 118, S, 10);
+    flowers(6, 68, 116);
+  });
+  row(R_BOARDS, () => { boards(); });
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.wrapS = THREE.RepeatWrapping; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter; t.anisotropy = 4;
+  return t;
+}
+
+export async function loadBuildings(W, T, base = 'data/', style = 'chalet') {
   const { scene } = W, NX = T.NX, NY = T.NY, S = T.S15;
   let raw;
   try { raw = await fetchBin(base + 'buildings.bin'); } catch (e) { return null; }
   const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
   const first = new Uint32Array(NX * NY + 1), REC = NX * NY * 2;
   for (let k = 0; k < NX * NY; k++) first[k + 1] = first[k] + dv.getUint16(k * 2, true);
-  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, map: paintFacades() });
+  const ENG = style === 'engadin';
   const tiles = new Map(), grid = new Map(), CELL = 64;
   const key = (x, z) => (Math.floor(z / CELL) + 4096) * 8192 + Math.floor(x / CELL) + 4096;
   let total = 0;
 
   function buildTile(ti, tj) {
     const k = tj * NX + ti, n = first[k + 1] - first[k];
-    const P = [], N = [], C = [], I = [], boxes = [], cells = [];
-    const vert = (p, nx, ny, nz, col) => { P.push(p[0], p[1], p[2]); N.push(nx, ny, nz); C.push(col[0], col[1], col[2]); };
+    const P = [], N = [], C = [], U = [], I = [], boxes = [], cells = [];
+    const vert = (p, nx, ny, nz, col, u, v) => { P.push(p[0], p[1], p[2]); N.push(nx, ny, nz); C.push(col[0], col[1], col[2]); U.push(u, v); };
     // does a-b-c turn the way the normal says? (faces are wound to be seen from outside)
     const turns = (a, b, c, nx, ny, nz) => { const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2], vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2]; return (uy * vz - uz * vy) * nx + (uz * vx - ux * vz) * ny + (ux * vy - uy * vx) * nz >= 0; };
-    const quad = (a, b, c, d, nx, ny, nz, col) => {
-      const i = P.length / 3; vert(a, nx, ny, nz, col); vert(b, nx, ny, nz, col); vert(c, nx, ny, nz, col); vert(d, nx, ny, nz, col);
+    // a, b below (u0 .. u1), c, d above
+    const quad = (a, b, c, d, nx, ny, nz, col, u0, v0, u1, v1) => {
+      const i = P.length / 3; vert(a, nx, ny, nz, col, u0, v0); vert(b, nx, ny, nz, col, u1, v0); vert(c, nx, ny, nz, col, u1, v1); vert(d, nx, ny, nz, col, u0, v1);
       if (turns(a, b, c, nx, ny, nz)) I.push(i, i + 1, i + 2, i, i + 2, i + 3); else I.push(i, i + 2, i + 1, i, i + 3, i + 2);
+    };
+    // a wall between two corners, from yb to yt, one facade row per storey
+    const wall = (pa, pb, yb, yt, nx, nz, col, rowOf, bays, storeys, shift) => {
+      for (let s = 0; s < storeys; s++) {
+        const ya = yb + (yt - yb) * s / storeys, yc = yb + (yt - yb) * (s + 1) / storeys, [v0, v1] = VROW(rowOf(s));
+        quad([pa[0], ya, pa[2]], [pb[0], ya, pb[2]], [pb[0], yc, pb[2]], [pa[0], yc, pa[2]], nx, 0, nz, col, shift, v0, shift + bays, v1);
+      }
     };
     for (let q = 0; q < n; q++) {
       const o = REC + (first[k] + q) * 10;
@@ -42,31 +129,55 @@ export async function loadBuildings(W, T, base = 'data/') {
       const at = (sx, sz, y) => [x + ax * hx * sx + bx * hz * sz, y, z + az * hx * sx + bz * hz * sz];
       let gmin = T.heightAt(x, z), gmax = gmin;
       for (const [sx, sz] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) { const p = at(sx, sz, 0), g = T.heightAt(p[0], p[2]); if (g < gmin) gmin = g; if (g > gmax) gmax = g; }
-      const A = 4 * hx * hz, r1 = hash2(k * 7 + q, 91), r2 = hash2(q, k * 3 + 17);
-      const wall = A < 30 ? 2.3 : A < 80 ? 3.3 + r1 : A < 260 ? 5.0 + 2.2 * r1 : A < 600 ? 7.5 + 3 * r1 : 10 + 4 * r1;
-      const pitch = A > 900 ? 0.16 : 0.4 + 0.14 * r2;
-      const y0 = gmin - 0.5, y1 = Math.max(gmax + 2.1, (gmin + gmax) / 2 + wall), y2 = y1 + hz * pitch;
-      const timber = A > 520 ? PLASTER : [0.075 + 0.075 * r2, 0.043 + 0.042 * r2, 0.025 + 0.022 * r2];
-      const ym = A < 30 || A > 520 ? y0 : Math.min(y1 - 1, gmax + Math.min(1.3, wall * 0.3));
-      const roof = [lin(dv.getUint8(o + 7)), lin(dv.getUint8(o + 8)), lin(dv.getUint8(o + 9))];
+      const A = 4 * hx * hz, r1 = hash2(k * 7 + q, 91), r2 = hash2(q, k * 3 + 17), r3 = hash2(q + 311, k * 5 + 3);
+      const shed = A < (ENG ? 45 : 30), big = A > 520;
+      const wallH = A < 30 ? 2.3 : A < 80 ? 3.3 + r1 : A < 260 ? 5.0 + 2.2 * r1 + (ENG ? 1.2 : 0) : A < 600 ? 7.5 + 3 * r1 : 10 + 4 * r1;
+      const pitch = A > 900 ? 0.16 : ENG ? 0.3 + 0.1 * r2 : 0.4 + 0.14 * r2;
+      const y0 = gmin - 0.5, y1 = Math.max(gmax + 2.1, (gmin + gmax) / 2 + wallH), y2 = y1 + hz * pitch;
+      // the roof has its colour on the photo; where that is grass or a tree over the house, a roof colour takes its place
+      let roofC = [lin(dv.getUint8(o + 7)), lin(dv.getUint8(o + 8)), lin(dv.getUint8(o + 9))];
+      const lum = roofC[0] * 0.3 + roofC[1] * 0.6 + roofC[2] * 0.1, green = roofC[1] > roofC[0] * 1.06 && roofC[1] > roofC[2] * 1.06;
+      if (green) roofC = ENG ? [0.20 + 0.1 * r1, 0.19 + 0.09 * r1, 0.18 + 0.08 * r1] : [0.17 + 0.1 * r1, 0.11 + 0.07 * r1, 0.08 + 0.05 * r1];
+      else roofC = roofC.map(v => Math.min(1, (lum + (v - lum) * (ENG ? 0.55 : 0.8)) * 1.25));
+      // what the walls are made of
+      const plain = ENG ? !shed && r3 > 0.16 : big;                  // all plaster (engadin houses, hotels); otherwise timber on a base
+      const tw = 0.62 + 0.55 * r2, timberC = [tw, tw * (0.96 + 0.08 * r1), tw * (0.94 + 0.12 * r1)];
+      const pw = 0.86 + 0.16 * r1, plasterC = ENG ? [pw, pw * (0.97 + 0.03 * r2), pw * (0.9 + 0.08 * r2)] : [pw, pw * 0.985, pw * 0.96];
+      const ym = shed || plain ? y0 : Math.min(y1 - 1, gmax + Math.min(1.3, wallH * 0.3));       // top of the plastered base
+      const yw = plain ? Math.min(y1 - 1.6, gmax + 0.3) : ym;                                    // windows start here
+      const storeys = shed ? 1 : Math.max(1, Math.round((y1 - yw) / STOREY));
+      const upper = s => shed ? (ENG || r3 < 0.5 ? R_BOARDS : R_TIMBER) : plain ? (ENG ? R_ENGADIN : R_PLASTER_WIN) : R_TIMBER_WIN;
+      const front = r3 < 0.5 ? -1 : 1;                               // the gable with the balcony
+      const lower = () => R_PLASTER, wc = plain ? plasterC : timberC;
       // long walls
+      const bl = Math.max(1, Math.round(2 * hx / BAY)), bg = Math.max(1, Math.round(2 * hz / BAY));
       for (const sz of [-1, 1]) {
-        if (ym > y0) quad(at(-1, sz, y0), at(1, sz, y0), at(1, sz, ym), at(-1, sz, ym), bx * sz, 0, bz * sz, PLASTER);
-        quad(at(-1, sz, ym), at(1, sz, ym), at(1, sz, y1), at(-1, sz, y1), bx * sz, 0, bz * sz, timber);
+        if (yw > y0) wall(at(-1, sz, 0), at(1, sz, 0), y0, yw, bx * sz, bz * sz, plasterC, lower, bl, 1, 0);
+        wall(at(-1, sz, 0), at(1, sz, 0), yw, y1, bx * sz, bz * sz, wc, upper, bl, storeys, 0);
       }
       // gable walls
       for (const sx of [-1, 1]) {
-        if (ym > y0) quad(at(sx, -1, y0), at(sx, 1, y0), at(sx, 1, ym), at(sx, -1, ym), ax * sx, 0, az * sx, PLASTER);
-        quad(at(sx, -1, ym), at(sx, 1, ym), at(sx, 1, y1), at(sx, -1, y1), ax * sx, 0, az * sx, timber);
-        const i = P.length / 3, ga = at(sx, -1, y1), gb = at(sx, 1, y1), gc = at(sx, 0, y2);
-        vert(ga, ax * sx, 0, az * sx, timber); vert(gb, ax * sx, 0, az * sx, timber); vert(gc, ax * sx, 0, az * sx, timber);
+        if (yw > y0) wall(at(sx, -1, 0), at(sx, 1, 0), y0, yw, ax * sx, az * sx, plasterC, lower, bg, 1, 0.5);
+        wall(at(sx, -1, 0), at(sx, 1, 0), yw, y1, ax * sx, az * sx, wc, s => (!plain && !shed && sx === front && storeys > 1 && s === storeys - 1 ? R_BALCONY : upper(s)), bg, storeys, 0.5);
+        const [v0, v1] = VROW(plain ? R_PLASTER : shed ? upper(0) : R_TIMBER), gh = hz * pitch;
+        const i = P.length / 3, ga = at(sx, -1, y1), gb = at(sx, 1, y1), gc = at(sx, 0, y2), vt = v0 + (v1 - v0) * Math.min(1, gh / STOREY);
+        vert(ga, ax * sx, 0, az * sx, wc, 0, v0); vert(gb, ax * sx, 0, az * sx, wc, bg, v0); vert(gc, ax * sx, 0, az * sx, wc, bg / 2, vt);
         if (turns(ga, gb, gc, ax * sx, 0, az * sx)) I.push(i, i + 1, i + 2); else I.push(i, i + 2, i + 1);
       }
       // roof with a little overhang
-      const og = Math.min(0.6, hx * 0.12) / hx, oe = Math.min(0.7, hz * 0.2), l = 1 / Math.hypot(pitch, 1);
+      const og = Math.min(0.6, hx * 0.12) / hx, oe = Math.min(ENG ? 0.5 : 0.9, hz * 0.2), l = 1 / Math.hypot(pitch, 1), [rv0, rv1] = VROW(R_ROOF);
+      const courses = Math.max(0.25, Math.min(1, Math.hypot(hz, hz * pitch) / 6));
       for (const sz of [-1, 1]) {
         const e = (hz + oe) / hz * sz, ye = y1 - oe * pitch;
-        quad(at(-1 - og, 0, y2), at(1 + og, 0, y2), at(1 + og, e, ye), at(-1 - og, e, ye), bx * sz * pitch * l, l, bz * sz * pitch * l, roof);
+        quad(at(-1 - og, e, ye), at(1 + og, e, ye), at(1 + og, 0, y2), at(-1 - og, 0, y2), bx * sz * pitch * l, l, bz * sz * pitch * l, roofC, 0, rv0, 2 * hx / 2.4, rv0 + (rv1 - rv0) * courses);
+      }
+      // chimney
+      if (!shed && A > 55) {
+        const cx = (r1 - 0.5) * 1.1, cz = (r2 < 0.5 ? -1 : 1) * 0.38, w = 0.34, yb = y2 - hz * pitch * Math.abs(cz) - 0.3, yt = y2 + 0.55, [cv0] = VROW(R_PLASTER), cc = [0.62, 0.6, 0.57];
+        const cp = (sx, sz, y) => { const p = at(cx, cz, y); return [p[0] + ax * w * sx + bx * w * sz, y, p[2] + az * w * sx + bz * w * sz]; };
+        for (const sz of [-1, 1]) quad(cp(-1, sz, yb), cp(1, sz, yb), cp(1, sz, yt), cp(-1, sz, yt), bx * sz, 0, bz * sz, cc, 0.02, cv0, 0.03, cv0 + 0.004);
+        for (const sx of [-1, 1]) quad(cp(sx, -1, yb), cp(sx, 1, yb), cp(sx, 1, yt), cp(sx, -1, yt), ax * sx, 0, az * sx, cc, 0.02, cv0, 0.03, cv0 + 0.004);
+        quad(cp(-1, -1, yt), cp(1, -1, yt), cp(1, 1, yt), cp(-1, 1, yt), 0, 1, 0, [0.2, 0.2, 0.2], 0.02, cv0, 0.03, cv0 + 0.004);
       }
       const b = { x, z, c: ax, s: -az, hx: hx + 0.3, hz: hz + 0.4, y: (y0 + y2) / 2, hy: (y2 - y0) / 2, kind: 'Haus', id: 'h' + k + '_' + q };
       boxes.push(b);
@@ -81,6 +192,7 @@ export async function loadBuildings(W, T, base = 'data/') {
     g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
     g.setAttribute('normal', new THREE.Float32BufferAttribute(N, 3));
     g.setAttribute('color', new THREE.Float32BufferAttribute(C, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
     g.setIndex(P.length / 3 > 65535 ? new THREE.Uint32BufferAttribute(I, 1) : new THREE.Uint16BufferAttribute(I, 1));
     g.computeBoundingSphere();
     const mesh = new THREE.Mesh(g, mat);

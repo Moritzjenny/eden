@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Bake the game's terrain data from swisstopo open data.
 
-  bake.py <cache_dir> <out_dir>
+  MAP=<name> bake.py <cache_dir> <out_dir> [tiles,grids,base]      (maps: see geo.py)
 
 cache_dir holds alti.npy (see fetch_dem.py / mosaic.py) and the download caches; out_dir is the game's data/ folder.
 
@@ -99,6 +99,13 @@ if not os.path.exists(far_p):
     far = np.concatenate([far[:1], far], 0); far = np.concatenate([far[:, :1], far], 1)[:FW, :FW]
     np.save(far_p, far)
 far = np.load(far_p)
+# the source has the odd wild sample (a spike of several km): take those out
+from scipy.ndimage import median_filter
+_med = median_filter(far, 5)
+_bad = np.abs(far - _med) > 450
+if _bad.any():
+    print('far grid: replaced', int(_bad.sum()), 'spikes')
+    far[_bad] = _med[_bad]
 print('far grid', far.shape, 'min', float(far.min()), 'max', float(far.max()))
 fmx0, fmy0 = tile_origin(ZR, ctx0, cty0)
 FPX = tile_size(ZR) / 256
@@ -230,8 +237,7 @@ meta = {
     'wmts': 'https://wmts.geo.admin.ch/1.0.0/ch.swisstopo.swissimage/default/current/3857/{z}/{x}/{y}.jpeg',
     'spots': {},
 }
-for name, E, N in [('jungfrau', 2640260, 1154440), ('eiger', 2643130, 1158650), ('lz_tal', 2636250, 1158900), ('lauterbrunnen', 2635950, 1160300), ('wengen', 2637250, 1161600),
-                   ('muerren', 2634700, 1156500), ('grindelwald', 2645700, 1163700), ('eigergipfel', 2643440, 1158640), ('moench', 2642830, 1156510), ('jungfraugipfel', 2640190, 1154070)]:
+for name, E, N in SPOTS:
     meta['spots'][name] = spot(E, N)
 json.dump(meta, open(os.path.join(out, 'meta.json'), 'w'), indent=1)
 print(json.dumps(meta['spots']))

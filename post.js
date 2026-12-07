@@ -21,6 +21,7 @@ export function createPost(renderer) {
     vertexShader: FS_VERT,
     fragmentShader: `uniform sampler2D tSrc; uniform float uThreshold; varying vec2 vUv;
       void main() { vec3 c = texture2D(tSrc, vUv).rgb; float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        if (!(l >= 0.0 && l < 1.0e5)) c = vec3(0.0);          // one broken pixel must not be smeared into a glowing block
         gl_FragColor = vec4(c * smoothstep(uThreshold, uThreshold * 1.8, l), 1.0); }`,
     depthTest: false, depthWrite: false,
   });

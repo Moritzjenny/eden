@@ -2,11 +2,11 @@ import * as THREE from './vendor/three.module.min.js';
 import { createPost } from './post.js';
 import { createFlier, createCanopy, STAND_Y, SHOULDER_Y } from './flier.js';
 import { clamp, lerp, smooth, wrapAngle } from './util.js';
-import { aeroStep, G } from './aero.js';
-import { buildWorld } from './world.js';
+import { aeroStep, G, AERO } from './aero.js';
+import { buildWorld, MAPS, MAP, MAP_ID } from './world.js';
 
 // ============================================================
-//  Wingsuit Eden – jump off the Jungfrau, fly the real mountain, flare, pull, land in the valley.
+//  Wingsuit Eden – jump off a real mountain (Jungfrau, Piz Mezzaun), fly it, flare, pull, land in the valley.
 // ============================================================
 
 const $ = id => document.getElementById(id);
@@ -96,9 +96,58 @@ const SUN_OFF = new THREE.Vector3(170, 340, 230);      // the aerial photos were
 }
 
 
+// the pilot's shadow on the ground: a soft dark patch where the sun's ray through the pilot meets the terrain
+// (cheaper than a shadow map over the whole landscape, and it reaches further). It fades with height,
+// as a real shadow does once its half-shade is wider than the body.
+const shadowBlob = (() => {
+  const c = document.createElement('canvas'); c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const blob = (x, y, rx, ry, a) => { g.save(); g.translate(x, y); g.scale(rx, ry); const gr = g.createRadialGradient(0, 0, 0, 0, 0, 1); gr.addColorStop(0, `rgba(255,255,255,${a})`); gr.addColorStop(0.55, `rgba(255,255,255,${a * 0.75})`); gr.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = gr; g.fillRect(-1, -1, 2, 2); g.restore(); };
+  blob(32, 32, 12, 28, 0.9); blob(32, 27, 30, 13, 0.8); blob(32, 44, 18, 14, 0.6);          // body, arm wings, leg wing
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x000000, alphaMap: new THREE.CanvasTexture(c), transparent: true, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 }));
+  m.renderOrder = 1; m.visible = false;
+  scene.add(m);
+  return m;
+})();
+const _sd = SUN_OFF.clone().normalize(), _sn = new THREE.Vector3(), _sq = new THREE.Quaternion(), _up = new THREE.Vector3(0, 1, 0);
+function groundShadow() {
+  const p = rig.position;
+  let t = 0, x = p.x, y = p.y, z = p.z, g = 0, hit = false;
+  for (let i = 0; i < 48 && t < 900; i++) {
+    g = groundH(x, z);
+    if (y - g < 0.25) { hit = true; break; }
+    t += Math.max(0.6, (y - g) * 0.55);
+    x = p.x - _sd.x * t; y = p.y - _sd.y * t; z = p.z - _sd.z * t;
+  }
+  shadowBlob.visible = hit && state !== 'menu';
+  if (!hit) return;
+  _sn.set(groundH(x - 1.5, z) - groundH(x + 1.5, z), 3, groundH(x, z - 1.5) - groundH(x, z + 1.5)).normalize();
+  const big = canopy.visible ? 2.6 : 1, size = 2.5 * big + t * 0.012, k = 2.5 * big / size;
+  shadowBlob.position.set(x + _sn.x * 0.2, g + 0.2, z + _sn.z * 0.2);
+  shadowBlob.quaternion.setFromUnitVectors(_up, _sn).multiply(_sq.setFromAxisAngle(_up, rig.rotation.y));
+  shadowBlob.scale.set(size, 1, size * (canopy.visible ? 0.6 : 1));
+  shadowBlob.material.opacity = 0.62 * k * k;
+}
+
 // ---------------- the world ----------------
 // the map is loaded before anything else happens (elevation first, the photos sharpen while you look)
 const loadEl = $('load');
+// the map: its suit, its texts, and the switch to the other ones (a reload: one map lives in memory at a time)
+Object.assign(AERO, MAP.suit || {});
+$('mapTitle').textContent = MAP.title;
+$('mapInfo').innerHTML = MAP.info.join('<br>');
+$('goSub').textContent = MAP.go;
+for (const id in MAPS) {
+  const b = document.createElement('button');
+  b.className = 'chip' + (id === MAP_ID ? ' on' : ''); b.textContent = MAPS[id].short;
+  b.addEventListener('click', () => {
+    if (id === MAP_ID) return;
+    try { localStorage.setItem('wingsuit-map', id); } catch (e) {}
+    const u = new URL(location.href); u.searchParams.set('map', id);
+    location.replace(u.href);
+  });
+  $('maps').appendChild(b);
+}
 const W = await buildWorld({ scene, renderer, sunDir: SUN_OFF.clone().normalize(), fog: FOG, onProgress: p => { loadEl.textContent = `Lade Karte … ${Math.round(p * 100)} %`; } });
 loadEl.style.display = 'none'; $('go').disabled = false;
 const { groundH, groundOrWater, isWater, inSea, slopeAt, forNearObs, gates, wires, fences, traffic, falls, TX, TZ, START } = W;
@@ -272,7 +321,7 @@ const P = {
   score: 0, prox: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, nearIds: new Set(), lowT: 0, cause: '',
 };
 const BEST = { free: 0 };
-const BEST_KEY = { free: 'wingsuit-best-jungfrau' };
+const BEST_KEY = { free: 'wingsuit-best-' + MAP_ID };
 try { BEST.free = +localStorage.getItem(BEST_KEY.free) || 0; } catch (e) {}
 const showBest = () => { $('best').textContent = BEST.free ? 'Rekord: ' + BEST.free.toLocaleString('de-CH') : ''; };
 showBest();
@@ -418,14 +467,15 @@ function autopilot() {
   // used for testing (?auto): glide to the landing field, steer round what is in the way, circle off spare height, flare & deploy
   const dT = Math.hypot(P.pos.x - TX, P.pos.z - TZ), hT = P.pos.y - groundH(TX, TZ);
   let desired = Math.atan2(TX - P.pos.x, TZ - P.pos.z);
-  const spare = hT - 170 - dT / 1.9;                                // height beyond a comfortable glide to the field
+  const sink = Math.tan(-AERO.G0);                                  // hands-off descent per metre flown
+  const spare = hT - 170 - dT * sink / 0.8;                                // height beyond a comfortable glide to the field
   if (state === 'fly' && dT < 1500 && spare > 0) desired += dT < 600 ? 1.9 : 1.25;   // too high: circle the field
   let best = desired, bestCost = Infinity;
   if (state === 'fly') {
     for (let k = -8; k <= 8; k++) {
       const hh = desired + k * 0.09;
       let blocked = 0;
-      for (let d = 30; d <= 420; d += 30) blocked = Math.max(blocked, groundH(P.pos.x + Math.sin(hh) * d, P.pos.z + Math.cos(hh) * d) - (P.pos.y - d * 0.42 - AP_AGL));
+      for (let d = 30; d <= 420; d += 30) blocked = Math.max(blocked, groundH(P.pos.x + Math.sin(hh) * d, P.pos.z + Math.cos(hh) * d) - (P.pos.y - d * sink - AP_AGL));
       const cost = (blocked > 0 ? 1000 + blocked * 10 : 0) + Math.abs(k);
       if (cost < bestCost) { bestCost = cost; best = hh; }
     }
@@ -1055,8 +1105,9 @@ function frame(now) {
     windGain.gain.setTargetAtTime(Math.min(0.9, v * 0.008 + flyIntensity * 0.35), t, 0.1);
   }
 
-  sun.position.set(P.pos.x + SUN_OFF.x, P.pos.y + SUN_OFF.y, P.pos.z + SUN_OFF.z);
-  sun.target.position.copy(P.pos);
+  sun.position.copy(rig.position).add(SUN_OFF);
+  sun.target.position.copy(rig.position);
+  groundShadow();
 
   camera.userData.sky.position.copy(camera.position);
   camera.userData.sky.material.uniforms.uTime.value = time;

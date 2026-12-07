@@ -79,7 +79,7 @@
     background: linear-gradient(180deg, rgba(10,30,60,.05) 0%, rgba(10,30,60,.6) 100%); }
   .screen.hidden { display: none; }
   h1 { margin: 0; font-size: 54px; line-height: .95; font-weight: 900; letter-spacing: 1px; }
-  h1 small { display: block; font-size: 20px; letter-spacing: 6px; font-weight: 800; opacity: .9; margin-top: 6px; }
+  h1 small { display: block; font-size: 17px; letter-spacing: 4px; white-space: nowrap; font-weight: 800; opacity: .9; margin-top: 6px; }
   .info { font-size: 15.5px; line-height: 1.5; max-width: 340px; font-weight: 600; text-shadow: 0 2px 4px rgba(0,0,0,.5);
     background: rgba(0,0,0,.18); border-radius: 16px; padding: 12px 16px; text-align: left; }
   .btn { font: inherit; font-size: 24px; font-weight: 900; padding: 16px 46px; border: 0; border-radius: 40px;
@@ -92,6 +92,9 @@
   #endTitle { font-size: 40px; }
   .modes { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
   .modes .btn { font-size: 21px; padding: 13px 22px; min-width: 140px; }
+  .maps { display: flex; gap: 8px; justify-content: center; }
+  .chip { font: inherit; font-size: 15px; font-weight: 800; padding: 8px 18px; border-radius: 22px; border: 2px solid rgba(255,255,255,.55); background: rgba(0,0,0,.25); color: #fff; }
+  .chip.on { background: #fff; color: #17304f; border-color: #fff; }
   .modes .btn small { display: block; font-size: 11px; font-weight: 700; opacity: .75; margin-top: 2px; }
   .replayScreen { justify-content: flex-end; padding-bottom: calc(26px + var(--sab)); gap: 10px;
     background: linear-gradient(180deg, rgba(0,0,0,0) 35%, rgba(8,18,36,.78) 100%); }
@@ -125,17 +128,17 @@
 <div id="stick"><div class="base"></div><div class="knob"></div></div>
 
 <div id="menu" class="screen">
-  <h1 class="t">WINGSUIT<small>JUNGFRAU · LAUTERBRUNNEN</small></h1>
+  <h1 class="t">WINGSUIT<small id="mapTitle">&nbsp;</small></h1>
+  <div class="maps" id="maps"></div>
   <div class="info">
     ☝️ Ein Finger, irgendwo ziehen:<br>
     ↔️ links / rechts = Kurve<br>
     ⬇️ nach unten = hochziehen &nbsp;·&nbsp; ⬆️ nach oben = abtauchen<br>
-    🏔️ Absprung auf 4056 m an der Jungfrau, 3250 Höhenmeter bis ins Lauterbrunnental<br>
     🔥 Tief über Grate, Wände &amp; Wälder = Proximity-Punkte, länger tief = Multiplikator (bis x5)<br>
-    🪂 Am Ende: Flare &amp; Schirm auf die Wiese im Talboden (Lichtsäule)
+    <span id="mapInfo"></span>
   </div>
   <div class="modes">
-    <button class="btn" id="go" disabled>Abspringen<small>Freeflight ins Tal</small></button>
+    <button class="btn" id="go" disabled>Abspringen<small id="goSub">&nbsp;</small></button>
   </div>
   <div class="t" id="load" style="font-size:15px">Lade Karte …</div>
   <div class="t" id="best" style="font-size:14px;opacity:.9"></div>
