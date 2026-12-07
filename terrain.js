@@ -1,0 +1,461 @@
+import * as THREE from './vendor/three.module.min.js';
+import { clamp } from './util.js';
+
+// ============================================================
+//  Real terrain: swisstopo elevation (baked into data/) on the Web-Mercator tile grid,
+//  textured with SWISSIMAGE aerial photos that are streamed tile by tile while flying.
+//
+//  world: x = east, y = up, z = south, metres. A quadtree of tiles follows the camera:
+//  every node is one map tile (zoom 11 … 18) with its own mesh and its own photo.
+// ============================================================
+
+const WORLD = 2 * Math.PI * 6378137;
+
+// ---------------- zlib ----------------
+// DecompressionStream where the browser has it, otherwise a small inflate of our own
+async function inflate(buf) {
+  if (typeof DecompressionStream !== 'undefined') {
+    try {
+      const s = new Blob([buf]).stream().pipeThrough(new DecompressionStream('deflate'));
+      return new Uint8Array(await new Response(s).arrayBuffer());
+    } catch (e) { /* fall through */ }
+  }
+  return tinyInflate(new Uint8Array(buf));
+}
+function tinyInflate(src) {
+  let pos = 2, bit = 0, cnt = 0;                      // skip the zlib header
+  let out = new Uint8Array(src.length * 4), n = 0;
+  const need = k => { if (n + k > out.length) { const o = new Uint8Array(Math.max(out.length * 2, n + k)); o.set(out); out = o; } };
+  const bits = k => { while (cnt < k) { bit |= src[pos++] << cnt; cnt += 8; } const v = bit & ((1 << k) - 1); bit >>>= k; cnt -= k; return v; };
+  const build = lens => {
+    const count = new Uint16Array(16), offs = new Uint16Array(16), sym = new Uint16Array(lens.length);
+    for (const l of lens) count[l]++;
+    count[0] = 0;
+    for (let i = 1; i < 16; i++) offs[i] = offs[i - 1] + count[i - 1];
+    for (let i = 0; i < lens.length; i++) if (lens[i]) sym[offs[lens[i]]++] = i;
+    return { count, sym };
+  };
+  const decode = t => {
+    let code = 0, first = 0, index = 0;
+    for (let len = 1; len < 16; len++) {
+      code |= bits(1);
+      const c = t.count[len];
+      if (code - c < first) return t.sym[index + (code - first)];
+      index += c; first += c; first <<= 1; code <<= 1;
+    }
+    throw new Error('inflate');
+  };
+  const LB = [3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258];
+  const LE = [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0];
+  const DB = [1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577];
+  const DE = [0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13];
+  const fixL = new Uint8Array(288), fixD = new Uint8Array(30).fill(5);
+  fixL.fill(8, 0, 144); fixL.fill(9, 144, 256); fixL.fill(7, 256, 280); fixL.fill(8, 280, 288);
+  const FL = build(fixL), FD = build(fixD), ORD = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+  for (let last = 0; !last;) {
+    last = bits(1);
+    const type = bits(2);
+    if (type === 0) {
+      bit = 0; cnt = 0;
+      const len = src[pos] | (src[pos + 1] << 8); pos += 4;
+      need(len); out.set(src.subarray(pos, pos + len), n); n += len; pos += len;
+      continue;
+    }
+    let tl = FL, td = FD;
+    if (type === 2) {
+      const hl = bits(5) + 257, hd = bits(5) + 1, hc = bits(4) + 4, cl = new Uint8Array(19);
+      for (let i = 0; i < hc; i++) cl[ORD[i]] = bits(3);
+      const tc = build(cl), lens = new Uint8Array(hl + hd);
+      for (let i = 0; i < hl + hd;) {
+        const s = decode(tc);
+        if (s < 16) lens[i++] = s;
+        else { let rep, v = 0; if (s === 16) { v = lens[i - 1]; rep = 3 + bits(2); } else if (s === 17) rep = 3 + bits(3); else rep = 11 + bits(7); while (rep--) lens[i++] = v; }
+      }
+      tl = build(lens.subarray(0, hl)); td = build(lens.subarray(hl));
+    }
+    for (;;) {
+      const s = decode(tl);
+      if (s < 256) { need(1); out[n++] = s; continue; }
+      if (s === 256) break;
+      const len = LB[s - 257] + bits(LE[s - 257]), ds = decode(td), dist = DB[ds] + bits(DE[ds]);
+      need(len);
+      for (let i = 0; i < len; i++, n++) out[n] = out[n - dist];
+    }
+  }
+  return out.subarray(0, n);
+}
+// elevations: uint16 decimetres, delta coded along rows and columns, low bytes then high bytes
+function unpack16(b, off, w, h) {
+  const n = w * h, o = new Uint16Array(n);
+  for (let i = 0; i < n; i++) o[i] = b[off + i] | (b[off + n + i] << 8);
+  for (let i = w; i < n; i++) o[i] += o[i - w];
+  for (let y = 0; y < h; y++) for (let i = y * w + 1, e = (y + 1) * w; i < e; i++) o[i] += o[i - 1];
+  return o;
+}
+const fetchBin = async url => { const r = await fetch(url); if (!r.ok) throw new Error(url + ' ' + r.status); return inflate(await r.arrayBuffer()); };
+
+// tiling noise for the close-up detail: r = fine grain (grass, scree), g = rock (cracks and strata)
+function detailTexture() {
+  const N = 256, d = new Uint8Array(N * N * 4);
+  const rnd = (x, y, s) => { let h = (Math.imul(x, 374761393) + Math.imul(y, 668265263) + Math.imul(s, 1442695041)) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967296; };
+  const vn = (x, y, p, s) => {            // value noise with period p
+    const ix = Math.floor(x), iy = Math.floor(y); let fx = x - ix, fy = y - iy;
+    fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy);
+    const a = rnd(ix % p, iy % p, s), b = rnd((ix + 1) % p, iy % p, s), c = rnd(ix % p, (iy + 1) % p, s), e = rnd((ix + 1) % p, (iy + 1) % p, s);
+    return a + (b - a) * fx + (c - a) * fy + (a - b - c + e) * fx * fy;
+  };
+  const A = new Float32Array(N * N), B = new Float32Array(N * N);
+  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
+    let g = 0, r = 0, a = 0.5;
+    for (let o = 0, p = 8; o < 5; o++, p *= 2, a *= 0.55) {
+      g += vn(x * p / N, y * p / N, p, 11 + o) * a;
+      r += (1 - Math.abs(vn(x * p / N, y * p / N, p, 71 + o) * 2 - 1)) * a;
+    }
+    A[y * N + x] = g; B[y * N + x] = r;
+  }
+  // both channels: mean 0.5, the same contrast
+  [A, B].forEach((a, c) => {
+    let m = 0, v = 0;
+    for (const x of a) m += x; m /= a.length;
+    for (const x of a) v += (x - m) ** 2; v = Math.sqrt(v / a.length);
+    for (let i = 0; i < a.length; i++) { d[i * 4 + c] = clamp(128 + (a[i] - m) / v * 46, 0, 255); d[i * 4 + 2] = 128; d[i * 4 + 3] = 255; }
+  });
+  const t = new THREE.DataTexture(d, N, N, THREE.RGBAFormat);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping; t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter;
+  t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;
+  return t;
+}
+
+export async function loadTerrain({ scene, renderer, base = 'data/', onProgress = () => {} }) {
+  const meta = await (await fetch(base + 'meta.json')).json();
+  onProgress(0.05);
+  const [farB, midB] = await Promise.all([fetchBin(base + 'far.bin'), fetchBin(base + 'mid.bin')]);
+  onProgress(0.3);
+  const K = meta.k;
+  const tileSize = z => WORLD / (1 << z) * K;
+  const tileX = (z, tx) => (-WORLD / 2 + tx * WORLD / (1 << z) - meta.mx0) * K;
+  const tileZ = (z, ty) => (meta.my0 - (WORLD / 2 - ty * WORLD / (1 << z))) * K;
+
+  // ---------------- elevation ----------------
+  const FW = meta.far.w, far = unpack16(farB, 0, FW, meta.far.h);
+  const FX0 = meta.root.x, FZ0 = meta.root.z0, FPX = meta.root.size / 256, FMAX = FW - 1.0001;
+  const C = meta.core, NX = C.nx, NY = C.ny, S15 = tileSize(C.z), CX0 = tileX(C.z, C.tx), CZ0 = tileZ(C.z, C.ty), PX = S15 / 256;
+  const MW = meta.mid.w, mid = unpack16(midB, 0, MW, meta.mid.h);
+  const FT = 259, CN = meta.canopy;
+  const fine = new Array(NX * NY);      // per zoom-15 tile: { h, can, state: 1 loading | 2 ready, used }
+  const bil = (a, w, fx, fy) => {
+    const ix = fx | 0, iy = fy | 0, tx = fx - ix, ty = fy - iy, i = iy * w + ix;
+    const h0 = a[i] + (a[i + 1] - a[i]) * tx, h1 = a[i + w] + (a[i + w + 1] - a[i + w]) * tx;
+    return (h0 + (h1 - h0) * ty) * 0.1;
+  };
+  const inCore = (x, z) => x >= CX0 && z >= CZ0 && x < CX0 + NX * S15 && z < CZ0 + NY * S15;
+  // without the fine tiles: the 13 m grid inside the core, the 52 m grid around it
+  const coarseAt = (x, z) => {
+    const u = (x - CX0) / S15, v = (z - CZ0) / S15;
+    if (u >= 0 && v >= 0 && u < NX && v < NY) return bil(mid, MW, u * 64, v * 64);
+    return bil(far, FW, clamp((x - FX0) / FPX, 0, FMAX), clamp((z - FZ0) / FPX, 0, FMAX));
+  };
+  const heightAt = (x, z) => {
+    const u = (x - CX0) / S15, v = (z - CZ0) / S15;
+    if (u >= 0 && v >= 0 && u < NX && v < NY) {
+      const ti = u | 0, tj = v | 0, t = fine[tj * NX + ti];
+      if (t !== undefined && t.state === 2) return bil(t.h, FT, (u - ti) * 256 + 1, (v - tj) * 256 + 1);
+      return bil(mid, MW, u * 64, v * 64);
+    }
+    return bil(far, FW, clamp((x - FX0) / FPX, 0, FMAX), clamp((z - FZ0) / FPX, 0, FMAX));
+  };
+  let fineLoading = 0, fineCount = 0, frame = 0;
+  const fineListeners = [];
+  function needFine(ti, tj) {
+    if (ti < 0 || tj < 0 || ti >= NX || tj >= NY) return null;
+    const k = tj * NX + ti;
+    let t = fine[k];
+    if (t) { t.used = frame; return t.state === 2 ? t : null; }
+    if (fineLoading >= 6) return null;
+    t = fine[k] = { state: 1, used: frame, ti, tj, h: null, can: null };
+    fineLoading++;
+    fetchBin(`${base}t/${C.z}_${C.tx + ti}_${C.ty + tj}.bin`).then(b => {
+      t.h = unpack16(b, 0, FT, FT); t.can = b.slice(FT * FT * 2, FT * FT * 2 + CN * CN); t.state = 2;
+      fineLoading--; fineCount++;
+      for (const f of fineListeners) f(t);
+    }).catch(() => { fineLoading--; fine[k] = undefined; });
+    return null;
+  }
+  const fineAt = (x, z) => { const ti = Math.floor((x - CX0) / S15), tj = Math.floor((z - CZ0) / S15); if (ti < 0 || tj < 0 || ti >= NX || tj >= NY) return null; const t = fine[tj * NX + ti]; return t && t.state === 2 ? t : null; };
+  // ask for all fine tiles within r of a point; true when they are all there
+  function requestAround(x, z, r) {
+    let all = true;
+    const i0 = Math.floor((x - r - CX0) / S15), i1 = Math.floor((x + r - CX0) / S15), j0 = Math.floor((z - r - CZ0) / S15), j1 = Math.floor((z + r - CZ0) / S15);
+    for (let pass = 0; pass < 2; pass++)          // nearest first
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) {
+        if (i < 0 || j < 0 || i >= NX || j >= NY) continue;
+        const cx = CX0 + (i + 0.5) * S15, cz = CZ0 + (j + 0.5) * S15, close = Math.hypot(cx - x, cz - z) < r * 0.5;
+        if (close !== (pass === 0)) continue;
+        if (!needFine(i, j)) all = false;
+      }
+    return all;
+  }
+  function evictFine(x, z) {
+    if (fineCount < 150) return;
+    let worst = null, wd = 0;
+    for (const t of fine) {
+      if (!t || t.state !== 2 || frame - t.used < 600) continue;
+      const d = Math.hypot(CX0 + (t.ti + 0.5) * S15 - x, CZ0 + (t.tj + 0.5) * S15 - z);
+      if (d > wd) { wd = d; worst = t; }
+    }
+    if (worst && wd > 4500) { fine[worst.tj * NX + worst.ti] = undefined; fineCount--; }
+  }
+
+  // ---------------- material ----------------
+  const ANISO = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  const SH = { uDetail: { value: detailTexture() }, uAmb: { value: 0.44 }, uSunK: { value: 0.66 } };
+  function makeMat() {
+    const m = new THREE.MeshLambertMaterial();
+    m.userData.uvT = { value: new THREE.Vector4(1, 1, 0, 0) };
+    m.onBeforeCompile = function (sh) {
+      sh.uniforms.uUvT = this.userData.uvT; Object.assign(sh.uniforms, SH);
+      sh.vertexShader = sh.vertexShader
+        .replace('#include <common>', '#include <common>\nuniform vec4 uUvT; varying vec3 vWPos; varying vec3 vWN;')
+        .replace('#include <uv_vertex>', '#include <uv_vertex>\n  vMapUv = uv * uUvT.xy + uUvT.zw; vWPos = position; vWN = normal;');
+      sh.fragmentShader = sh.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform sampler2D uDetail; uniform float uAmb, uSunK; varying vec3 vWPos; varying vec3 vWN;')
+        .replace('#include <map_fragment>', `
+          vec3 nW = normalize(vWN);
+          vec3 col = texture2D(map, vMapUv).rgb;
+          // the photos were taken with long morning shadows: open them up a little
+          col += 0.85 * col * pow(1.0 - min(col, vec3(1.0)), vec3(4.0));
+          float dist = distance(cameraPosition, vWPos);
+          float snow = smoothstep(0.42, 0.7, min(col.r, min(col.g, col.b)));
+          // rock walls: the photo is smeared down the face - keep its colour, give it the grain of rock
+          float steep = smoothstep(0.80, 0.58, nW.y);
+          if (steep > 0.0) {
+            vec3 low = texture2D(map, vMapUv, 3.0).rgb;
+            low += 0.85 * low * pow(1.0 - min(low, vec3(1.0)), vec3(4.0));
+            vec3 an = abs(nW);
+            float wx = an.x / (an.x + an.z + 1e-4);
+            vec2 pa = vec2(vWPos.z, vWPos.y * 2.4), pb = vec2(vWPos.x, vWPos.y * 2.4);
+            float big = mix(texture2D(uDetail, pb * 0.0113).g, texture2D(uDetail, pa * 0.0113).g, wx);
+            float sml = mix(texture2D(uDetail, pb * 0.083).g, texture2D(uDetail, pa * 0.083).g, wx);
+            float rock = big * 0.6 + sml * 0.4;
+            col = mix(col, low * (0.3 + 1.4 * rock), steep * (0.9 - 0.5 * snow));
+          }
+          // grain of the ground close to the eye
+          float near = 1.0 - smoothstep(30.0, 1100.0, dist);
+          float g1 = texture2D(uDetail, vWPos.xz * 0.23).r, g2 = texture2D(uDetail, vWPos.xz * 0.041).r, g3 = texture2D(uDetail, vWPos.xz * 0.0071).r;
+          col *= 1.0 + ((g1 - 0.5) * 0.6 * near + (g2 - 0.5) * 0.42 * near + (g3 - 0.5) * 0.16) * (1.0 - steep) * (1.0 - 0.75 * snow);
+          diffuseColor.rgb *= col;`)
+        .replace('vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;',
+          // the photo carries the light of its day already: our sun only models the relief a little, and throws the pilot's shadow
+          'vec3 outgoingLight = diffuseColor.rgb * uAmb + (reflectedLight.directDiffuse + reflectedLight.indirectDiffuse) * uSunK;');
+    };
+    m.customProgramCacheKey = () => 'real-terrain';
+    return m;
+  }
+
+  // ---------------- tiles ----------------
+  const ZR = meta.root.z, MAXZ = 18;
+  const group = new THREE.Group();
+  scene.add(group);
+  // one index / uv set per grid resolution; the skirt hangs from the four edges
+  const shared = {};
+  function gridOf(segs) {
+    if (shared[segs]) return shared[segs];
+    const n1 = segs + 1, uv = new Float32Array((n1 * n1 + 4 * n1) * 2), idx = [];
+    for (let j = 0; j < n1; j++) for (let i = 0; i < n1; i++) { uv[(j * n1 + i) * 2] = i / segs; uv[(j * n1 + i) * 2 + 1] = j / segs; }
+    for (let j = 0; j < segs; j++) for (let i = 0; i < segs; i++) { const a = j * n1 + i, b = a + 1, c = a + n1, d = c + 1; idx.push(a, c, b, b, c, d); }
+    const edge = [];                                   // source vertex of every skirt vertex
+    for (let i = 0; i < n1; i++) edge.push(i);
+    for (let i = 0; i < n1; i++) edge.push(segs * n1 + i);
+    for (let j = 0; j < n1; j++) edge.push(j * n1);
+    for (let j = 0; j < n1; j++) edge.push(j * n1 + segs);
+    const base0 = n1 * n1;
+    edge.forEach((s, k) => { uv[(base0 + k) * 2] = uv[s * 2]; uv[(base0 + k) * 2 + 1] = uv[s * 2 + 1]; });
+    for (let e = 0; e < 4; e++) for (let i = 0; i < segs; i++) {
+      const k = e * n1 + i, a = edge[k], b = edge[k + 1], c = base0 + k, d = c + 1;
+      idx.push(a, b, c, b, d, c, a, c, b, b, c, d);    // both ways round: seen from either side
+    }
+    return shared[segs] = { uv: new THREE.BufferAttribute(uv, 2), index: new THREE.BufferAttribute(new Uint32Array(idx), 1), edge, n1 };
+  }
+  const SEGS = 32, G = new Float32Array((SEGS + 3) * (SEGS + 3));
+
+  class Node {
+    constructor(z, tx, ty, parent) {
+      this.z = z; this.tx = tx; this.ty = ty; this.parent = parent; this.kids = null;
+      this.size = tileSize(z); this.x0 = tileX(z, tx); this.z0 = tileZ(z, ty);
+      this.minY = parent ? parent.minY : 300; this.maxY = parent ? parent.maxY : 4200;
+      this.mesh = null; this.tex = null; this.texState = 0; this.seen = 0; this.shown = 0; this.src = null;
+      this.nx = parent ? parent.nx : 0; this.ny = parent ? parent.ny : 1; this.nz = parent ? parent.nz : 0; this.flat = parent ? parent.flat : 1;
+      this.core = z >= C.z && inCore(this.x0 + this.size / 2, this.z0 + this.size / 2);
+    }
+  }
+  function build(n) {
+    const segs = SEGS, g = gridOf(segs), n1 = g.n1, step = n.size / segs, gw = segs + 3;
+    // heights, one ring wider than the tile for the slopes; a fine tile only has one pixel of apron,
+    // so its ring sits at most one pixel outside (ring = that distance in metres)
+    let ring = step;
+    if (n.core) {
+      const sh = n.z - C.z, s = 1 << sh, ti = (n.tx >> sh) - C.tx, tj = (n.ty >> sh) - C.ty, t = fine[tj * NX + ti];
+      t.used = frame;
+      const px0 = (n.tx - ((n.tx >> sh) << sh)) * 256 / s + 1, py0 = (n.ty - ((n.ty >> sh) << sh)) * 256 / s + 1, dp = 256 / s / segs, rp = Math.min(dp, 1);
+      ring = rp * PX;
+      for (let j = 0; j < gw; j++) {
+        const py = clamp(j === 0 ? py0 - rp : j === gw - 1 ? py0 + segs * dp + rp : py0 + (j - 1) * dp, 0, FT - 1.0001);
+        for (let i = 0; i < gw; i++) G[j * gw + i] = bil(t.h, FT, clamp(i === 0 ? px0 - rp : i === gw - 1 ? px0 + segs * dp + rp : px0 + (i - 1) * dp, 0, FT - 1.0001), py);
+      }
+    } else {
+      for (let j = 0; j < gw; j++) for (let i = 0; i < gw; i++) G[j * gw + i] = coarseAt(n.x0 + (i - 1) * step, n.z0 + (j - 1) * step);
+    }
+    const nv = n1 * n1 + 4 * n1, pos = new Float32Array(nv * 3), nor = new Float32Array(nv * 3);
+    let lo = 1e9, hi = -1e9, sx = 0, sy = 0, sz = 0;
+    for (let j = 0; j < n1; j++) for (let i = 0; i < n1; i++) {
+      const k = (j * n1 + i) * 3, q = (j + 1) * gw + i + 1, h = G[q];
+      pos[k] = n.x0 + i * step; pos[k + 1] = h; pos[k + 2] = n.z0 + j * step;
+      const dx = (G[q + 1] - G[q - 1]) / ((i === 0 ? ring : step) + (i === segs ? ring : step)), dz = (G[q + gw] - G[q - gw]) / ((j === 0 ? ring : step) + (j === segs ? ring : step)), l = 1 / Math.hypot(dx, 1, dz);
+      nor[k] = -dx * l; nor[k + 1] = l; nor[k + 2] = -dz * l;
+      sx -= dx * l; sy += l; sz -= dz * l;
+      if (h < lo) lo = h; if (h > hi) hi = h;
+    }
+    const drop = n.size * 0.08 + 3, b0 = n1 * n1;
+    g.edge.forEach((s, k) => {
+      const a = s * 3, b = (b0 + k) * 3;
+      pos[b] = pos[a]; pos[b + 1] = pos[a + 1] - drop; pos[b + 2] = pos[a + 2];
+      nor[b] = nor[a]; nor[b + 1] = nor[a + 1]; nor[b + 2] = nor[a + 2];
+    });
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    geo.setAttribute('uv', g.uv); geo.setIndex(g.index);
+    const cx = n.x0 + n.size / 2, cz = n.z0 + n.size / 2;
+    geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(cx, (lo + hi) / 2, cz), Math.hypot(n.size * 0.71, (hi - lo) / 2 + drop));
+    n.minY = lo; n.maxY = hi;
+    // which way the tile faces, and how much it is of one piece (1 = a plane)
+    { const L = Math.hypot(sx, sy, sz); n.nx = sx / L; n.ny = sy / L; n.nz = sz / L; const f = L / (n1 * n1); n.flat = f * f * f * f; }
+    const mesh = new THREE.Mesh(geo, makeMat());
+    mesh.receiveShadow = true; mesh.visible = false; mesh.matrixAutoUpdate = false;
+    group.add(mesh);
+    n.mesh = mesh;
+    stats.built++;
+  }
+  function dispose(n) {
+    if (n.kids) { for (const k of n.kids) dispose(k); n.kids = null; }
+    if (n.mesh) { group.remove(n.mesh); n.mesh.geometry.dispose(); n.mesh.material.dispose(); n.mesh = null; stats.built--; }
+    if (n.tex && n.z > ZR) { n.tex.dispose(); stats.tex--; }
+    if (n.img) { n.img.onload = n.img.onerror = null; n.img.src = ''; n.img = null; texActive--; }
+    n.tex = null; n.texState = 0;
+  }
+
+  // ---------------- photos ----------------
+  const stats = { built: 0, tex: 0, shown: 0, texFail: 0, texLoaded: 0 };
+  let texActive = 0, online = true;
+  const texQ = [];
+  const texUrl = n => meta.wmts.replace('{z}', n.z).replace('{x}', n.tx).replace('{y}', n.ty);
+  function setupTex(t) {
+    t.colorSpace = THREE.SRGBColorSpace; t.flipY = false; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping;
+    t.minFilter = THREE.LinearMipmapLinearFilter; t.magFilter = THREE.LinearFilter; t.generateMipmaps = true; t.anisotropy = ANISO; t.needsUpdate = true;
+    return t;
+  }
+  function loadTex(n) {
+    n.texState = 1; texActive++;
+    const img = n.img = new Image();
+    img.crossOrigin = 'anonymous'; img.decoding = 'async';
+    img.onload = () => { n.img = null; texActive--; n.tex = setupTex(new THREE.Texture(img)); n.texState = 2; stats.tex++; stats.texLoaded++; };
+    img.onerror = () => { n.img = null; texActive--; n.texState = 3; n.texRetry = frame + 600; stats.texFail++; };
+    img.src = texUrl(n);
+  }
+  // the photo a node shows: its own, or the part of the nearest ancestor's that covers it
+  const _t = new THREE.Vector4();
+  function applyTex(n) {
+    let a = n; while (a.texState !== 2) a = a.parent;
+    if (n.src === a) return;
+    n.src = a;
+    const dz = n.z - a.z, s = 1 / (1 << dz), ox = (n.tx - (a.tx << dz)) * s, oy = (n.ty - (a.ty << dz)) * s;
+    const r = a.rect || _t.set(1, 1, 0, 0);
+    n.mesh.material.map = a.tex;
+    n.mesh.material.userData.uvT.value.set(r.x * s, r.y * s, r.z + r.x * ox, r.w + r.y * oy);
+  }
+
+  // ---------------- the quadtree ----------------
+  const roots = [];
+  const baseTex = setupTex(new THREE.Texture());
+  for (let j = 0; j < meta.root.n; j++) for (let i = 0; i < meta.root.n; i++) {
+    const n = new Node(ZR, meta.root.tx + i, meta.root.ty + j, null);
+    n.tex = baseTex; n.texState = 2; n.rect = new THREE.Vector4(1 / meta.root.n, 1 / meta.root.n, i / meta.root.n, j / meta.root.n);
+    build(n); roots.push(n);
+  }
+  await new Promise((res, rej) => { const im = new Image(); im.onload = () => { baseTex.image = im; baseTex.needsUpdate = true; res(); }; im.onerror = rej; im.src = base + 'base.jpg'; });
+  onProgress(0.5);
+
+  const cam = new THREE.Vector3(), frustum = new THREE.Frustum(), pm = new THREE.Matrix4(), wide = new THREE.PerspectiveCamera(), box = new THREE.Box3();
+  let tau = 0.4, tanF = 1, buildQ = [], shownNow = [], shownLast = [], maxZoom = MAXZ, pending = 0, now = 0;
+  function visit(n) {
+    n.seen = now;
+    const dx = Math.max(n.x0 - cam.x, 0, cam.x - n.x0 - n.size), dz = Math.max(n.z0 - cam.z, 0, cam.z - n.z0 - n.size), dy = Math.max(n.minY - cam.y, 0, cam.y - n.maxY);
+    const d = Math.max(1, Math.hypot(dx, dy, dz));
+    box.min.set(n.x0, n.minY - 5, n.z0); box.max.set(n.x0 + n.size, n.maxY + 5, n.z0 + n.size);
+    const inView = frustum.intersectsBox(box);
+    const zmax = n.core || n.z < C.z ? maxZoom : 16;
+    // how large the tile looks; ground seen at a flat angle needs less (a wall facing the eye keeps all of it)
+    const vx = n.x0 + n.size / 2 - cam.x, vy = (n.minY + n.maxY) / 2 - cam.y, vz = n.z0 + n.size / 2 - cam.z;
+    const facing = Math.abs(vx * n.nx + vy * n.ny + vz * n.nz) / Math.max(1, Math.hypot(vx, vy, vz));
+    const k = n.size / (d * tanF) * (1 - 0.62 * (1 - facing) * n.flat);
+    if (n.z < zmax && k > (inView ? tau : tau * 4)) {
+      if (!n.kids) n.kids = [new Node(n.z + 1, n.tx * 2, n.ty * 2, n), new Node(n.z + 1, n.tx * 2 + 1, n.ty * 2, n), new Node(n.z + 1, n.tx * 2, n.ty * 2 + 1, n), new Node(n.z + 1, n.tx * 2 + 1, n.ty * 2 + 1, n)];
+      let ready = true;
+      for (const c of n.kids) if (!c.mesh) { ready = false; c.seen = now; c.prio = k; buildQ.push(c); }
+      if (ready) { for (const c of n.kids) visit(c); return; }
+      pending++;
+    }
+    shownNow.push(n); n.shown = frame;
+    if (inView && n.texState === 0 || (n.texState === 3 && frame > n.texRetry && online)) { n.prio = k; texQ.push(n); }
+    applyTex(n);
+  }
+  function prune(n) {
+    if (!n.kids) return;
+    let old = true;
+    for (const c of n.kids) { prune(c); if (now - c.seen < 5000 || c.kids) old = false; }
+    if (old) { for (const c of n.kids) dispose(c); n.kids = null; }
+  }
+  window.addEventListener('online', () => { online = true; });
+  window.addEventListener('offline', () => { online = false; });
+
+  const T = {
+    meta, heightAt, coarseAt, inCore, fineAt, requestAround, group, stats, tileSize, tileX, tileZ, S15, PX, CX0, CZ0, NX, NY, CN, fine,
+    X0: CX0, X1: CX0 + NX * S15, Z0: CZ0, Z1: CZ0 + NY * S15,
+    onFine: f => fineListeners.push(f),
+    setDetail(t, zmax) { tau = t; maxZoom = zmax; },
+    setShade(amb, sunK) { SH.uAmb.value = amb; SH.uSunK.value = sunK; },
+    get pending() { return pending + buildQ.length; },
+    get fineLoading() { return fineLoading; },
+    // follow the camera; focus = the pilot (the fine elevation around him is kept loaded for the collision)
+    update(camera, focus) {
+      frame++; now = performance.now();
+      camera.updateMatrixWorld();
+      cam.copy(camera.position);
+      tanF = Math.tan(camera.fov * Math.PI / 360) / Math.tan(38 * Math.PI / 180);
+      wide.fov = Math.min(150, camera.fov + 16); wide.aspect = camera.aspect; wide.near = camera.near; wide.far = camera.far; wide.updateProjectionMatrix();
+      frustum.setFromProjectionMatrix(pm.multiplyMatrices(wide.projectionMatrix, camera.matrixWorldInverse));
+      buildQ = []; texQ.length = 0; pending = 0;
+      const t = shownLast; shownLast = shownNow; shownNow = t; shownNow.length = 0;
+      for (const r of roots) visit(r);
+      for (const n of shownLast) if (n.shown !== frame && n.mesh) n.mesh.visible = false;
+      for (const n of shownNow) n.mesh.visible = true;
+      stats.shown = shownNow.length;
+      // build what is missing, the largest-looking first, a few milliseconds per frame
+      buildQ.sort((a, b) => b.prio - a.prio);
+      const t0 = performance.now();
+      for (const n of buildQ) {
+        if (n.mesh) continue;
+        if (n.core) { const s = n.z - C.z; if (!needFine((n.tx >> s) - C.tx, (n.ty >> s) - C.ty)) continue; }
+        build(n);
+        if (performance.now() - t0 > 5) break;
+      }
+      if (texQ.length && texActive < 8) {
+        texQ.sort((a, b) => b.prio - a.prio);
+        for (const n of texQ) { if (texActive >= 8) break; if (n.texState === 0 || n.texState === 3) loadTex(n); }
+      }
+      if (focus) { if (frame % 20 === 0) requestAround(focus.x, focus.z, 2300); if (frame % 120 === 60) evictFine(focus.x, focus.z); }
+      if (frame % 60 === 0) for (const r of roots) prune(r);
+    },
+  };
+  return T;
+}

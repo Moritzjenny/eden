@@ -31,6 +31,7 @@
     position: fixed; inset: 0; pointer-events: none; opacity: 0;
     background: radial-gradient(ellipse at center, rgba(255,255,255,0) 55%, rgba(255,60,30,.55) 100%);
   }
+  #credit { position: fixed; right: 6px; bottom: calc(3px + var(--sab)); font-size: 9px; color: #fff; opacity: .55; text-shadow: 0 1px 2px rgba(0,0,0,.6); pointer-events: none; }
   #hud { position: fixed; inset: 0; pointer-events: none; display: none; }
   #hud b { font-variant-numeric: tabular-nums; }
   #top { position: absolute; left: 14px; right: 14px; top: calc(10px + var(--sat)); display: flex; justify-content: space-between; align-items: flex-start; }
@@ -84,6 +85,7 @@
   .btn { font: inherit; font-size: 24px; font-weight: 900; padding: 16px 46px; border: 0; border-radius: 40px;
     background: #ffd23a; color: #5a3b00; box-shadow: 0 6px 0 #c99a00, 0 10px 20px rgba(0,0,0,.25); }
   .btn:active { transform: translateY(4px); box-shadow: 0 2px 0 #c99a00; }
+  .btn:disabled { opacity: .45; }
   #res { font-size: 16px; font-weight: 700; min-width: 250px; background: rgba(0,0,0,.25); border-radius: 16px; padding: 10px 16px; }
   #res .row { display: flex; justify-content: space-between; gap: 20px; line-height: 1.75; }
   #res .tot { border-top: 2px solid rgba(255,255,255,.4); margin-top: 6px; padding-top: 6px; font-size: 22px; }
@@ -91,8 +93,6 @@
   .modes { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
   .modes .btn { font-size: 21px; padding: 13px 22px; min-width: 140px; }
   .modes .btn small { display: block; font-size: 11px; font-weight: 700; opacity: .75; margin-top: 2px; }
-  .btn.race { background: #2f8bff; color: #fff; box-shadow: 0 6px 0 #1d5db8, 0 10px 20px rgba(0,0,0,.25); }
-  .btn.alt { background: #ff6a3a; color: #fff; box-shadow: 0 6px 0 #b8431e, 0 10px 20px rgba(0,0,0,.25); }
   .replayScreen { justify-content: flex-end; padding-bottom: calc(26px + var(--sab)); gap: 10px;
     background: linear-gradient(180deg, rgba(0,0,0,0) 35%, rgba(8,18,36,.78) 100%); }
   .replayScreen #res { font-size: 13.5px; line-height: 1.35; padding: 8px 14px; background: rgba(0,0,0,.3); }
@@ -108,6 +108,7 @@
 <body>
 <canvas id="game"></canvas>
 <div id="vignette"></div>
+<div id="credit">© swisstopo</div>
 
 <div id="hud">
   <div id="top" class="t">
@@ -124,24 +125,21 @@
 <div id="stick"><div class="base"></div><div class="knob"></div></div>
 
 <div id="menu" class="screen">
-  <h1 class="t">WINGSUIT<small id="lvlName">EDEN VALLEY</small></h1>
+  <h1 class="t">WINGSUIT<small>JUNGFRAU · LAUTERBRUNNEN</small></h1>
   <div class="info">
     ☝️ Ein Finger, irgendwo ziehen:<br>
     ↔️ links / rechts = Kurve<br>
     ⬇️ nach unten = hochziehen &nbsp;·&nbsp; ⬆️ nach oben = abtauchen<br>
-    🔥 Tief fliegen = Proximity-Punkte, länger tief = höherer Multiplikator (bis x5)<br><span id="tipLine">🌉 Durch die Schlucht unter den Brücken durch, unter dem Kran &amp; den Leitungen durch, knapp an Masten, Häusern &amp; Autos vorbei = Bonus</span><br>
-    ⭕ Parcours: leuchtende Ringe der Reihe nach durchfliegen – Mitte = Bonus, Serie = Multiplikator<br>
-    🏁 Rennen: Rot, Blau &amp; Grün springen mit dir – wer zuerst im Kreis auf dem Fussballplatz landet, gewinnt (daneben: 1 s Strafe pro 5 m)<br>
-    <span id="tipLand">🪂 Am Ende: Flare &amp; Schirm auf den Fussballplatz in der Stadt – oder flach und langsam auf Wiese/Strasse aufsetzen = Bauchlandung!</span>
+    🏔️ Absprung auf 4056 m an der Jungfrau, 3250 Höhenmeter bis ins Lauterbrunnental<br>
+    🔥 Tief über Grate, Wände &amp; Wälder = Proximity-Punkte, länger tief = Multiplikator (bis x5)<br>
+    🪂 Am Ende: Flare &amp; Schirm auf die Wiese im Talboden (Lichtsäule)
   </div>
   <div class="modes">
-    <button class="btn" id="go">Freeflight<small>Frei fliegen, Proximity &amp; Bonus</small></button>
-    <button class="btn alt" id="goRings">Parcours<small>Ringe durchfliegen</small></button>
-    <button class="btn race" id="goRace">Rennen<small>Gegen 3 Bots ins Ziel</small></button>
+    <button class="btn" id="go" disabled>Abspringen<small>Freeflight ins Tal</small></button>
   </div>
-  <button class="btn ghost" id="lvlBtn" style="font-size:15px;padding:10px 22px">🌆 Level wechseln</button>
-  <div class="t" style="font-size:11px;opacity:.6">Version __VERSION__</div>
+  <div class="t" id="load" style="font-size:15px">Lade Karte …</div>
   <div class="t" id="best" style="font-size:14px;opacity:.9"></div>
+  <div class="t" style="font-size:11px;opacity:.6">Version __VERSION__ · Gelände &amp; Luftbild © swisstopo</div>
 </div>
 
 <div id="replayLabel" class="t"></div>
