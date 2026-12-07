@@ -6,6 +6,7 @@ import { loadCourse, createRings, createRivals, TARGET_R } from './course.js';
 import { createSpray } from './spray.js';
 import { clamp, lerp, smooth, wrapAngle } from './util.js';
 import { aeroStep, G, AERO } from './aero.js';
+import { chuteStep, CHUTE } from './chute.js';
 import { buildWorld, MAPS, MAP, MAP_ID } from './world.js';
 
 // ============================================================
@@ -348,7 +349,7 @@ let state = 'menu', time = 0, stateT = 0, shake = 0;
 let rideS = HELI ? HELI.home : 0, rideV = 0, exitS = null;     // the helicopter: metres along its round, its speed, where the pilot last let go
 const P = {
   pos: new THREE.Vector3(), vel: new THREE.Vector3(), V: 0, gamma: 0, h: 0, bank: 0, aoa: 0,
-  brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
+  brake: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
   score: 0, prox: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, nearIds: new Set(), lowT: 0, cause: '',
 };
 // only for the eye: how the wing leans over the pilot (x: back, z: into the turn) and how his body hangs under it (bx, bz), each a pendulum
@@ -368,16 +369,16 @@ const hud = $('hud'), toastEl = $('toast'), hintEl = $('hint'), chuteBtn = $('ch
 function toast(text) { toastEl.textContent = text; toastEl.classList.remove('pop'); void toastEl.offsetWidth; toastEl.classList.add('pop'); }
 function hint(text) { if (text) { hintEl.textContent = text; hintEl.classList.add('on'); } else hintEl.classList.remove('on'); }
 
-// the canopy: bank of a normal turn and of the steepest spiral (rad), seconds of full brakes until it stalls, how fast it then comes down
-const CAN = { BANK: 0.8, SPIRAL: 1.33, STALL_T: 5, SINK: 10.5 }, CAN_EV = [];
+// what happened under the canopy (a full stall, a spiral dive), for the replay; the canopy needs this long to open
+const CAN_EV = [], OPEN_T = 2.4;
 // the machine on its round, or in its hover at the start of a course
 function heliPose(lean = 0) { const hv = state !== 'menu' && hover(); if (hv) HELI.place(hv[0], hv[1], hv[2], hv[3]); else HELI.set(rideS, rideV, lean); W.syncExit(); }
 function resetPlayer() {
-  Object.assign(P, { armed: false, apFlare: false, stall: false, cl: 0.5, gam: 0, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
+  Object.assign(P, { armed: false, apFlare: false, apIn: false, stall: false, cl: 0.5, gam: 0, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
     score: 0, prox: 0, proxScore: 0, mult: 1, highT: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '', pin: 0, slideBonus: 0,
     steer: 0, vSteer: 0, flail: 0, rollIn: 0, settle: 0, drop: -1.9, ended: false,
     wt: 0, wd: 0, wk: 0, wet: false, wetOff: -9, wetEv: null, wetHiss: 0, water: 0,
-    cst: 0, cstT: 0, cs: 0, cb: 0, cbLim: CAN.BANK, spT: 0, inSpiral: false, surge: 0, omega: 0, gload: 1, flapT: 0, camH: undefined,
+    cst: 0, cstT: 0, cs: 0, sto: 0, cb: 0, cbv: 0, front: 0, tog: 0, bu: 0, ct: 0, lift: G, inSpiral: false, omega: 0, gload: 1, flapT: 0, camH: undefined,
     ringPts: 0, ringsEnd: false, raceBonus: 0 });
   if (RINGS) { RINGS.reset(); RINGS.show(MODE === 'rings'); }
   if (RIVALS) RIVALS.show(MODE === 'race');
@@ -677,11 +678,12 @@ function autopilot() {
   if (state === 'fly' && P.apFinal) pitch = 1;
   let roll = clamp(-wrapAngle(best - P.h) * 2.2, -1, 1);
   if (state === 'canopy') {
-    pitch = agl < 5 ? 1 : 0;
-    // S-turns while too high for a straight final
-    const excess = hT - 3 - dT / 2.85;
-    const off = excess > 3 && dT > 45 && P.canopyT > 2.2 ? (Math.floor(P.canopyT / 3.2) % 2 ? 1 : -1) * Math.min(1.3, excess / 10) : 0;
-    roll = P.canopyT < 2.2 ? 0 : clamp(-wrapAngle(Math.atan2(TX - P.pos.x, TZ - P.pos.z) + off - P.h) * 1.6, -0.72, 0.72);          // (never hard on a toggle: that ends in a spiral)
+    // too high: on a circle round the field. Then in for the final: the front risers steepen it, the brakes stretch it, and a flare
+    const R = 75, brg = Math.atan2(TX - P.pos.x, TZ - P.pos.z), excess = hT - 3 - dT / 2.85;
+    if (excess < 14) P.apIn = true;
+    const want = P.apIn ? brg : dT > R ? brg + Math.asin(R / dT) : brg + Math.PI / 2 + (R - dT) / R * 0.6;
+    roll = P.canopyT < OPEN_T ? 0 : clamp(-wrapAngle(want - P.h) * 1.3, -0.55, 0.55);          // (never hard on a toggle: that ends in a spiral)
+    pitch = agl < 4 ? 1 : P.apIn && dT > 12 ? clamp(-excess / 6, -1, 0.5) : 0;
   }
   return { roll, pitch };
 }
@@ -704,84 +706,51 @@ function flyStep(dt, inp) {
   P.flail = lerp(P.flail, P.stall ? 1 : near, Math.min(1, dt * (P.stall ? 7 : 3)));
 }
 
-// Under the canopy. Two things can go wrong there, as under a paraglider:
-//  - the brakes held down too long: the wing stops flying, falls back behind the pilot and collapses (full stall). It comes
-//    down at about 10 m/s until the brakes are let up; then it fills, shoots forward and flies again (the harder they are
-//    let go, the further it shoots)
-//  - a toggle held too long: the turn steepens into a spiral dive (bank up to 76 degrees, 17 m/s down, 2.5 g), and the
-//    wing keeps turning for a while after the toggle is let go; the other toggle gets it out quickly
+// Under the canopy (the flight itself: chute.js). While it opens the wing brakes the fall down to its glide; then the hands
+// have the toggles: pull to brake, push for the front risers, left and right for the toggles.
 const _want = new THREE.Vector3();
 function canopyStep(dt, inp) {
   P.canopyT += dt;
-  const open = smooth(0, 1.6, P.canopyT), ready = P.canopyT > 2.4;
-  P.brake = lerp(P.brake, Math.max(0, inp.pitch), dt * 5);
-  const roll = ready ? inp.roll : 0;
+  const open = smooth(0, 1.6, P.canopyT), ready = P.canopyT > OPEN_T;
+  const roll = ready ? inp.roll : 0, pitch = ready ? inp.pitch : 0;
   P.rollIn = lerp(P.rollIn, roll, Math.min(1, dt * 6));
-
-  // ---- full stall: cst 0 flying, 1 stalled, 2 the wing fills again
-  if (!P.cst) {
-    if (P.brake > 0.88 && ready) P.stallT += dt; else P.stallT = Math.max(0, P.stallT - dt * 2);
-    if (P.stallT > CAN.STALL_T) { P.cst = 1; P.cstT = 0; P.flapT = 0; toast('FULL STALL!'); shake = Math.max(shake, 0.5); canopyEvent('Full Stall'); }
+  const vx0 = P.vel.x, vy0 = P.vel.y, vz0 = P.vel.z, was = P.cst;
+  if (!ready) {
+    const rate = 1.2 + open * 2;
+    _want.set(Math.sin(P.h) * 12.5, -4.2, Math.cos(P.h) * 12.5);
+    P.vel.lerp(_want, 1 - Math.exp(-dt * rate));
+    P.V = P.vel.length(); P.gam = Math.atan2(P.vel.y, Math.hypot(P.vel.x, P.vel.z));
   } else {
-    P.cstT += dt;
-    if (P.cst === 1 && P.brake < 0.5 && P.cstT > 0.7) { P.cst = 2; P.cstT = 0; P.surge = lerp(1, 0.35, clamp(Math.max(0, inp.pitch) / 0.5, 0, 1)); sfx.open(); }
-    else if (P.cst === 2 && P.cstT > 1.7) { P.cst = 0; P.stallT = 0; }
+    chuteStep(P, pitch, roll, dt);
+    P.vel.set(Math.sin(P.h) * Math.cos(P.gam), Math.sin(P.gam), Math.cos(P.h) * Math.cos(P.gam)).multiplyScalar(P.V);
   }
-  const stalled = P.cst === 1, fill = P.cst === 2 ? P.cstT : -1;
-  P.cs = lerp(P.cs, stalled ? 1 : 0, Math.min(1, dt * (stalled ? 3.2 : 1.9)));          // how far the wing has collapsed
-  if (stalled) { P.flapT -= dt; if (P.flapT <= 0) { P.flapT = sr(0.14, 0.3); sfx.flap(); } }
-
-  // ---- bank: it follows the toggle, and steepens for as long as the toggle is held hard
-  const hard = Math.abs(roll) > 0.75 && !P.cst, sgn = Math.sign(roll);
-  if (hard && sgn * P.cb > 0.5) P.spT += dt; else P.spT = 0;
-  if (P.spT > 2) P.cbLim = Math.min(CAN.SPIRAL, P.cbLim + dt * 0.07 * (1 + 3 * (P.cbLim - CAN.BANK)));
-  else if (!hard) P.cbLim = Math.max(CAN.BANK, P.cbLim - dt * 0.6);
-  const tgt = P.cst ? 0 : roll * lerp(CAN.BANK, P.cbLim, smooth(0.75, 0.95, Math.abs(roll))) * (1 - 0.45 * P.brake);
-  // the steeper the spiral, the less the wing wants out of it by itself
-  const out = Math.abs(tgt) < Math.abs(P.cb) || tgt * P.cb < 0;
-  const kb = P.cst ? 3 : out ? lerp(2.2, 0.12, smooth(0.6, 1.1, Math.abs(P.cb))) * (tgt * P.cb < -0.05 ? 1.6 : 1) : 2.2;
-  P.cb += (tgt - P.cb) * (1 - Math.exp(-dt * kb));
-  if (Math.abs(P.cb) > 1.1 && !P.inSpiral) { P.inSpiral = true; toast('STEILSPIRALE!'); canopyEvent('Steilspirale'); } else if (Math.abs(P.cb) < 0.8) P.inSpiral = false;
-
-  // ---- the flight that goes with it: in a banked turn the wing carries more (load factor n), flies faster and comes down steeper
-  const fwd0 = 12.5 - 8 * P.brake, sink0 = 4.2 - 2.4 * P.brake;          // straight ahead the canopy glides about 3:1
-  const cosb = Math.cos(P.cb), g0 = Math.atan2(sink0, fwd0), gam = Math.atan(Math.tan(g0) / cosb), n = Math.cos(gam) / cosb;
-  const V = Math.hypot(fwd0, sink0) * Math.sqrt(n / Math.cos(g0));
-  let fwd = V * Math.cos(gam), sink = V * Math.sin(gam);
-  let omega = clamp(n * G * Math.sin(P.cb) / Math.max(4, fwd) + roll * 0.14, -2.3, 2.3);
-  P.gload = n / Math.cos(g0);
-  let rv = 1.6;
-  if (stalled) {
-    // no wing left to steer with: it comes straight down, drifting back, and turns as it likes (pulling one side spins it)
-    fwd = -1.2; sink = CAN.SINK; rv = 1.05; P.gload = 0.4;
-    omega = Math.sin(P.canopyT * 1.3) * 0.35 + roll * 1.5;
-  } else if (fill >= 0) {
-    const f = 1 - smooth(0.9, 1.7, fill);
-    fwd += 4.5 * P.surge * f; sink = lerp(sink, 9.5, 1 - smooth(0.4, 1.7, fill)); omega *= 1 - f;
-  }
-  P.omega = omega;
-  P.h = wrapAngle(P.h - omega * dt);
+  P.gamma = P.gam;
   P.bank = lerp(P.bank, roll * 0.35, dt * 3);
 
-  // only for the eye: the wing leans into the turn and dives, the pilot swings out under it a moment later; braking swings
-  // him forward. Right after the pull the wing comes up from behind and he swings in under it. In the stall the wing drops
-  // back and rocks over him; when it fills it shoots out in front.
-  const w = lerp(1.5, 2.6, smooth(1.2, 2.4, P.canopyT));
-  let tx = Math.abs(P.rollIn) * 0.2 - P.brake * 0.3 + (gam - g0) * 0.55;
-  if (stalled) tx = -0.85 * Math.exp(-P.cstT * 1.6) - 0.24 + 0.13 * Math.sin(P.canopyT * 2.1);
-  else if (fill >= 0) tx += 0.8 * P.surge * smooth(0, 0.45, fill) * (1 - smooth(0.8, 1.6, fill));
-  const tz = P.cb * lerp(0.65, 0.95, smooth(0.8, 1.3, Math.abs(P.cb)));
-  SW.vx += ((tx - SW.x) * w * w - SW.vx * 0.9 * w) * dt; SW.x += SW.vx * dt;
-  SW.vz += ((tz - SW.z) * w * w - SW.vz * 0.8 * w) * dt; SW.z += SW.vz * dt;
-  SW.bvx += ((-Math.PI / 2 + 0.12 + clamp(SW.x, -0.7, 0.5) * 0.6 - SW.bx) * 20 - SW.bvx * 4.2) * dt; SW.bx += SW.bvx * dt;
-  SW.bvz += ((SW.z * 0.9 - SW.bz) * 26 - SW.bvz * 4) * dt; SW.bz += SW.bvz * dt;
+  // what the pilot hears and feels of it: the cloth rattles before the stall, bangs when it folds up and when it fills again
+  if (P.cst === 1 && !was) { toast('FULL STALL!'); shake = Math.max(shake, 0.6); canopyEvent('Full Stall'); }
+  if (P.cst === 2 && was === 1) sfx.open();
+  const rattle = P.cst === 1 ? 1 : P.cst ? 0 : P.sto;
+  if (rattle > 0.02) { P.flapT -= dt; if (P.flapT <= 0) { P.flapT = sr(0.14, 0.3) * lerp(1.5, 0.7, rattle); sfx.flap(); } shake = Math.max(shake, 0.1 + 0.16 * rattle); }
+  if (Math.abs(P.cb) > 1.2 && !P.inSpiral) { P.inSpiral = true; toast('STEILSPIRALE!'); canopyEvent('Steilspirale'); } else if (Math.abs(P.cb) < 0.8) P.inSpiral = false;
 
-  const rate = P.canopyT < 2 ? 1.2 + open * 2 : rv, rh = rate + Math.abs(omega) * 3;          // in a tight turn the path has to keep up with the heading
-  _want.set(Math.sin(P.h) * fwd, -sink, Math.cos(P.h) * fwd);
-  const kh = 1 - Math.exp(-dt * rh);
-  P.vel.x += (_want.x - P.vel.x) * kh; P.vel.z += (_want.z - P.vel.z) * kh; P.vel.y += (_want.y - P.vel.y) * (1 - Math.exp(-dt * rate));
-  P.V = P.vel.length();
-  P.gamma = Math.atan2(P.vel.y, Math.hypot(P.vel.x, P.vel.z));
+  // The pendulum. The lines point where the air pulls: against gravity and against whatever the flight is doing just now
+  // (braking: the wing stays behind and the pilot swings forward; a turn: he swings out; a dive: the wing is ahead). The wing
+  // goes there on a soft spring, so it overshoots and swings; the body follows the lines a moment later. In a spiral the
+  // lines come up to the horizon, the nose of the wing points at the ground. (Only for the eye: the flight knows nothing of it.)
+  const ax = (P.vel.x - vx0) / dt, ay = (P.vel.y - vy0) / dt + G, az = (P.vel.z - vz0) / dt;
+  const sh = Math.sin(P.h), ch = Math.cos(P.h), fF = ax * sh + az * ch, fL = ax * ch - az * sh;
+  P.gload = Math.hypot(ax, ay, az) / G;
+  const phys = smooth(OPEN_T, OPEN_T + 0.8, P.canopyT), deep = smooth(0.9, 1.4, Math.abs(P.cb));
+  let tx = phys * (Math.atan2(fF, Math.max(2, Math.hypot(ay, fL))) * 1.15 + (CHUTE.G0 - P.gam) * 0.5 + P.front * 0.22 - P.brake * 0.1);
+  let tz = phys * lerp(Math.atan2(-fL, Math.max(2, ay)), P.cb, 0.35 + 0.65 * deep);
+  if (P.cst === 1) { tx = -0.85 * Math.exp(-P.cstT * 1.6) - 0.24 + 0.13 * Math.sin(P.canopyT * 2.1); tz = 0.1 * Math.sin(P.canopyT * 1.7); }
+  if (rattle > 0 && P.cst !== 1) { tx += rattle * 0.07 * Math.sin(P.canopyT * 23); tz += rattle * 0.06 * Math.sin(P.canopyT * 17.3); }
+  const w = lerp(1.5, 2.7, smooth(1.2, 2.4, P.canopyT)), dmp = lerp(0.9, 0.6, phys);
+  SW.vx += ((clamp(tx, -1.2, 0.95) - SW.x) * w * w - SW.vx * dmp * w) * dt; SW.x = clamp(SW.x + SW.vx * dt, -1.4, 1.25);
+  SW.vz += ((clamp(tz, -1.5, 1.5) - SW.z) * w * w - SW.vz * dmp * w) * dt; SW.z = clamp(SW.z + SW.vz * dt, -1.54, 1.54);
+  SW.bvx += ((-Math.PI / 2 + 0.12 + clamp(SW.x, -0.7, 0.6) * 0.6 - SW.bx) * 20 - SW.bvx * 3.6) * dt; SW.bx += SW.bvx * dt;
+  SW.bvz += ((SW.z * 0.92 - SW.bz) * 26 - SW.bvz * 3.4) * dt; SW.bz += SW.bvz * dt;
 }
 // what happened under the canopy, for the replay
 function canopyEvent(label) { if (!CAN_EV.some(e => e.label === label)) CAN_EV.push({ t: P.flightT, label }); }
@@ -991,21 +960,15 @@ function step(dt) {
       if (P.canopyT < 1.4 && P.vel.length() > 14) return crash('Zu spät gezogen');
       const vs = -P.vel.y, hs = Math.hypot(P.vel.x, P.vel.z);
       // coming down with a collapsed wing or out of a spiral is no landing
-      if (P.cs > 0.4 && vs > 6) return crash('Full Stall am Schirm');
+      if (P.cs > 0.4 && vs > 7) return crash('Full Stall am Schirm');
       if (Math.abs(P.cb) > 0.95 && vs > 8) return crash('Steilspirale bis zum Boden');
       if (vs > 9) return crash('Aufschlag am Schirm');
-      return land(vs < 2.6 && hs < 7.5 ? 2 : vs < 4.6 ? 1 : 0, hitOb ? hitOb.kind : null);
+      return land(vs < 2.9 && hs < 12.5 ? 2 : vs < 4.6 ? 1 : 0, hitOb ? hitOb.kind : null);
     }
     if (hitOb && P.pos.y < hitOb.top - 1) { P.pos.y = hitOb.top; return land(0, hitOb.kind); }
     if (hitBox) return crash(hitBox.kind, null, true);
     if (hitLine) return crash(hitLine, null, true);
-    if (P.cst === 1) hint('⚠️ FULL STALL – Bremsen lösen!');
-    else if (P.cst === 2) hint('Der Schirm füllt sich wieder …');
-    else if (Math.abs(P.cb) > 1.0) hint(`🌀 STEILSPIRALE · ${Math.round(-P.vel.y)} m/s · ${P.gload.toFixed(1)} g – gegensteuern!`);
-    else if (P.spT > 2) hint('🌀 Die Kurve wird immer steiler …');
-    else if (P.stallT > 2.8 && (CAN.STALL_T - P.stallT) * 1.9 < agl) hint('⚠️ Zu lange gebremst – gleich reisst die Strömung ab!');   // (not in a flare that reaches the ground first)
-    else if (agl < 8) hint('⬇️ Jetzt bremsen!');
-    else hint('');
+    hint(agl < 5.5 && P.brake < 0.5 && !P.cst ? '⬇️ Jetzt bremsen!' : '');          // a full pull flares for about three seconds
   }
 }
 
@@ -1044,12 +1007,12 @@ function hangPose(a, settle, landed, yaw = 0) {
   _v.set(0, 0, SHZ).applyQuaternion(pivot.quaternion);
   pivot.position.set(-_v.x * k, hangY + (SHZ - _v.y) * k, -_v.z * k);
   model.rotation.set(0, 0, 0);
-  const pullR = a.c > 2.4 ? clamp(a.br + Math.max(0, a.ro) * 0.75, 0, 1) : 0, pullL = a.c > 2.4 ? clamp(a.br + Math.max(0, -a.ro) * 0.75, 0, 1) : 0;
-  if (landed) poseFlier(0, 0, 0, 0, true); else flier.poseCanopy(pullR, pullL, time, a.ro, smooth(0.15, 0.9, a.c), a.c < 0.45 ? Math.sin(a.c / 0.45 * Math.PI) : 0);
+  const pullR = a.c > OPEN_T ? clamp(a.br + Math.max(0, a.ro) * 0.75, 0, 1) : 0, pullL = a.c > OPEN_T ? clamp(a.br + Math.max(0, -a.ro) * 0.75, 0, 1) : 0, fr = a.fr || 0;
+  if (landed) poseFlier(0, 0, 0, 0, true); else flier.poseCanopy(Math.max(pullR, fr * 0.34), Math.max(pullL, fr * 0.34), time, a.ro, smooth(0.15, 0.9, a.c), a.c < 0.45 ? Math.sin(a.c / 0.45 * Math.PI) : 0);
   canopy.visible = true;
   canopy.position.set(0, hangY + SHOULDER_Y - STAND_Y, 0);
   flier.hand(0, _hands[0]); flier.hand(1, _hands[1]);
-  canopy.userData.update({ t: a.c, time, brakeL: pullL, brakeR: pullR, swingX: a.sx, swingZ: a.sz, settle: e, drop: P.drop, hands: landed ? null : _hands, yaw, stall: landed ? 0 : a.cs || 0 });
+  canopy.userData.update({ t: a.c, time, brakeL: pullL, brakeR: pullR, front: fr, swingX: a.sx, swingZ: a.sz, settle: e, drop: P.drop, hands: landed ? null : _hands, yaw, stall: landed ? 0 : a.cs || 0, shake: landed ? 0 : a.so || 0 });
 }
 const _live = {};
 let stepping = 0;          // tests step the flight by hand: the spray follows those steps
@@ -1083,7 +1046,7 @@ function updateFlierVisual(dt) {
     if (!sliding && dipFoot(P.pos.x, P.pos.y, P.pos.z, P.h, P.wt, P.wk) && P.wd > 0) spray.touch(FOOT.x, FOOT.y, FOOT.z, P.vel.x, P.vel.z, P.wd, window.__pause ? stepping : dt); else spray.release();
   } else if (state === 'canopy' || state === 'landed') {
     if (state === 'landed') { P.settle = Math.min(1, P.settle + dt * 0.7); SW.bz = lerp(SW.bz, 0, Math.min(1, dt * 4)); }
-    hangPose(Object.assign(_live, { c: P.canopyT, br: P.brake, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz, b: P.bank, cs: P.cs }), P.settle, state === 'landed');
+    hangPose(Object.assign(_live, { c: P.canopyT, br: P.brake, fr: P.front, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz, b: P.bank, cs: P.cs, so: P.cst ? 0 : P.sto }), P.settle, state === 'landed');
   } else {
     flier.pose(0, 0, 0, 0, true, time, state === 'exit' ? Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) : 0);   // knees bend for the push-off
   }
@@ -1118,7 +1081,7 @@ function updateCamera(dt) {
     // while the wing opens the camera stands off to the side, then it settles behind the pilot.
     // In a spiral it does not let itself be whipped round with him: it hangs back over the axis of the helix and watches him go
     // round his wing. In a full stall it drops down and to the side, so that he is seen hanging under the slack cloth.
-    const sp = smooth(0.85, 1.25, Math.abs(P.cb));
+    const sp = smooth(1.0, 1.35, Math.abs(P.cb));
     P.camH = P.camH === undefined ? P.h : P.camH + wrapAngle(P.h - P.camH) * (1 - Math.exp(-dt * lerp(14, 0.4, sp)));
     const R = sp * Math.sign(P.omega) * Math.min(8, Math.hypot(P.vel.x, P.vel.z) / Math.max(0.8, Math.abs(P.omega)));
     const bx = P.pos.x - Math.cos(P.h) * R, bz = P.pos.z + Math.sin(P.h) * R;          // the pilot, or the middle of his circle
@@ -1216,7 +1179,7 @@ let paused = false;
 function recordSample(agl) {
   const c = state === 'canopy' ? P.canopyT : 0;
   REC.push({ t: P.flightT, x: P.pos.x, y: P.pos.y, z: P.pos.z, h: P.h, g: P.gamma, b: P.bank, pin: P.pin || 0, st: !!P.stall, aoa: P.aoa, agl, V: P.V, rs: P.steer, fl: P.flail, wt: P.wt, wd: P.wd, wk: P.wk, cs: P.cs,
-    c, br: P.brake, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz });
+    c, br: P.brake, fr: P.front, so: P.cst ? 0 : P.sto, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz });
 }
 function sampleAt(t, out) {
   let lo = 0, hi = REC.length - 1;
@@ -1226,7 +1189,7 @@ function sampleAt(t, out) {
   const a = REC[lo], b = REC[hi], f = (t - a.t) / Math.max(1e-6, b.t - a.t);
   out.t = t; out.st = a.st;
   out.wk = a.wk;
-  for (const k of ['x', 'y', 'z', 'g', 'b', 'pin', 'aoa', 'agl', 'V', 'rs', 'fl', 'wt', 'wd', 'cs', 'c', 'br', 'ro', 'sx', 'sz', 'bx', 'bz']) out[k] = lerp(a[k], b[k], f);
+  for (const k of ['x', 'y', 'z', 'g', 'b', 'pin', 'aoa', 'agl', 'V', 'rs', 'fl', 'wt', 'wd', 'cs', 'c', 'br', 'fr', 'so', 'ro', 'sx', 'sz', 'bx', 'bz']) out[k] = lerp(a[k], b[k], f);
   if (!a.c) out.c = 0;                // the pull itself is a cut, not a blend
   out.h = a.h + wrapAngle(b.h - a.h) * f;
   return out;
@@ -1525,6 +1488,6 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
-if (params.has('debug')) window.__game = { stepN: (n, dt) => { for (let i = 0; i < n; i++) { step(dt); if (window.__pause && !replay.active) { stepping = dt; updateFlierVisual(dt); stepping = 0; spray.update(dt, window.innerHeight * SCENE_DPR); } } }, spray, get clips() { return replay.clips; }, get replayT() { return replay.t; }, get replayRate() { return replay.rate; }, gotoClip: i => { replay.i = i; beginClip(); }, P, W, START, get mode() { return MODE; }, startMode, get rings() { return RINGS; }, get rivals() { return RIVALS; }, get race() { return RS; }, get course() { return COURSE; }, renderer, setQuality, nextClip: () => { replay.i = (replay.i + 1) % replay.clips.length; beginClip(); for (let k = 0; k < 20; k++) replayUpdate(0.05); }, get clipCount() { return replay.clips.length; }, get state() { return state; }, groundH, TX, TZ, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
+if (params.has('debug')) window.__game = { stepN: (n, dt) => { for (let i = 0; i < n; i++) { step(dt); if (window.__pause && !replay.active) { stepping = dt; updateFlierVisual(dt); stepping = 0; spray.update(dt, window.innerHeight * SCENE_DPR); } } }, spray, get clips() { return replay.clips; }, get replayT() { return replay.t; }, get replayRate() { return replay.rate; }, gotoClip: i => { replay.i = i; beginClip(); }, P, SW, W, START, get mode() { return MODE; }, startMode, get rings() { return RINGS; }, get rivals() { return RIVALS; }, get race() { return RS; }, get course() { return COURSE; }, renderer, setQuality, nextClip: () => { replay.i = (replay.i + 1) % replay.clips.length; beginClip(); for (let k = 0; k < 20; k++) replayUpdate(0.05); }, get clipCount() { return replay.clips.length; }, get state() { return state; }, groundH, TX, TZ, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
 document.addEventListener('visibilitychange', () => { if (ac) document.hidden ? ac.suspend() : ac.resume(); });
 

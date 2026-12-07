@@ -190,7 +190,7 @@ export function createCanopy(cols) {
   canopy.add(bag);
 
   // ----- state of this frame and the shape functions
-  const S = { t: 9, time: 0, k: 0, H, bs: 1, unf: 1, slider: 0, spread: 1, brakeL: 0, brakeR: 0, flap: 1, breath: 0, pitch: TRIM, st: 0 };
+  const S = { t: 9, time: 0, k: 0, H, bs: 1, unf: 1, slider: 0, spread: 1, brakeL: 0, brakeR: 0, flap: 1, breath: 0, pitch: TRIM, st: 0, sh: 0 };
   const C = {}, C2 = {};
   // a section of the wing at u (0 = the pilot's right tip .. 1 = left tip)
   function column(c, u) {
@@ -207,12 +207,18 @@ export function createCanopy(cols) {
     c.fx = -sa * st; c.fy = -ca * st; c.fz = ct;                               // along the chord, towards the nose
     c.brake = lerp(S.brakeR, S.brakeL, smooth(-0.06, 0.06, xs)) * smooth(0.1, 0.45, a2);    // no brake lines on the middle cell
     c.dz = 0;
+    if (S.sh > 0) {
+      // just before the stall the flow comes off the top skin in gusts: the cells breathe and the tips flutter
+      const fl = Math.sin(S.time * 21 + u * 15) * 0.5 + Math.sin(S.time * 33.7 + u * 31) * 0.5;
+      c.infl *= 1 - S.sh * (0.16 + 0.16 * fl) * (0.35 + 0.65 * a2);
+      c.dz = S.sh * fl * 0.14; c.y += S.sh * fl * 0.09 * (0.4 + a2);
+    }
     if (S.st > 0) {
       // full stall: no air comes in at the nose any more. The middle goes first, the end cells keep a little; the wing bends
       // into a horseshoe (tips forward, middle back), sags, and the slack cloth heaves
       const hv = Math.sin(S.time * 7.3 + u * 6) * 0.5 + Math.sin(S.time * 11.9 + u * 13) * 0.5;
       c.infl *= 1 - S.st * (0.9 - 0.4 * a2);
-      c.dz = S.st * ((a2 * a2 - 0.4) * 1.7 + hv * 0.25);
+      c.dz += S.st * ((a2 * a2 - 0.4) * 1.7 + hv * 0.25);
       c.y -= S.st * (0.3 + (1 - a2) * 0.7 + hv * 0.22);
     }
     return c;
@@ -245,9 +251,10 @@ export function createCanopy(cols) {
   const _q = new THREE.Quaternion();
   const put = (arr, k, v) => { arr[k * 3] = v.x; arr[k * 3 + 1] = v.y; arr[k * 3 + 2] = v.z; };
 
-  // o: { t: seconds since the pull, time, brakeL, brakeR (0..1), swingX, swingZ (lean of the line axis: back / to the right),
+  // o: { t: seconds since the pull, time, brakeL, brakeR (0..1), front (0..1: the front risers pulled, the nose goes down),
+  //      swingX, swingZ (lean of the line axis: ahead / to the right),
   //      settle (0 flying .. 1 lying behind the pilot), drop (lean when it lies there), yaw (if the rig does not carry the heading),
-  //      hands: [right, left] in the frame of the rig, stall (0 flying .. 1 collapsed in a full stall) }
+  //      hands: [right, left] in the frame of the rig, shake (0..1: the rattle before a stall), stall (0 flying .. 1 collapsed in a full stall) }
   canopy.userData.update = o => {
     const t = o.t, k = o.settle || 0, drop = o.drop ?? -1.9;
     S.t = t; S.time = o.time; S.k = k;
@@ -255,12 +262,12 @@ export function createCanopy(cols) {
     S.H = lerp(1.3, H, ext); S.bs = lerp(0.4, 1, ext);
     S.unf = smooth(0.38, 0.95, t);
     const down = smooth(1.0, 2.2, t);                                          // the slider comes down, the wing spreads
-    S.st = (o.stall || 0) * (1 - k);
+    S.st = (o.stall || 0) * (1 - k); S.sh = (o.shake || 0) * (1 - k) * (1 - S.st);
     S.slider = 1 - down; S.spread = lerp(0.2, 1, down) * (1 - 0.42 * S.st);
     const stow = (1 - smooth(2.4, 2.9, t)) * 0.45;                             // brakes set until the pilot has the toggles
     S.brakeL = lerp(Math.max(o.brakeL || 0, stow), 0.25, k); S.brakeR = lerp(Math.max(o.brakeR || 0, stow), 0.25, k);
-    S.flap = lerp(1 + 0.8 * S.st, 0.12, k); S.breath = t > 2.5 ? 0.02 * (1 - k) : 0;
-    S.pitch = lerp(TRIM - 0.5 * S.st, -drop, k);                               // stalled, the nose points up
+    S.flap = lerp(1 + 0.8 * S.st + 0.7 * S.sh, 0.12, k); S.breath = t > 2.5 ? 0.02 * (1 - k) : 0;
+    S.pitch = lerp(TRIM - 0.5 * S.st + 0.2 * (o.front || 0) + S.sh * 0.05 * Math.sin(o.time * 19), -drop, k);          // stalled, the nose points up; on the front risers it points down
     canopy.rotation.set(lerp(o.swingX || 0, drop, k), o.yaw || 0, (o.swingZ || 0) * (1 - k));
 
     // skins and ribs

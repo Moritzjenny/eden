@@ -246,7 +246,8 @@ export function createPlanner(game) {
   }
 
   // ---- from the wingsuit to the ground: glide at the aim point, flare when the canopy can only just make it, pull,
-  // steer the canopy (S-turns while too high), flare onto the point. The canopy is the game's (without its stall and spiral).
+  // steer the canopy (S-turns while too high), flare onto the point. The canopy here is a plain steady glide with the trim of
+  // the game's wing (chute.js: 12.5 m/s ahead, 4.2 down); the rivals fly theirs gently, so none of its dynamics is needed.
   const reachLeft = (hT, d) => (hT - 12) * 2.85 - (d - 40);
   function home(S0, s0, aimX, aimZ, margin, sTurn0 = 1, o = {}) {
     o = Object.assign({}, DEF, o);
