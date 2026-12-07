@@ -20,6 +20,8 @@ export const MAPS = {
   engadin: {
     title: 'ENGADIN · PIZ MEZZAUN', short: 'Engadin', data: 'data/engadin/', exit: [436, 3630], lz: [1965, -745], turn: 0, ledge: 26,
     treeLine: 2380, leafy: 0.06, houses: 'engadin',
+    // San Luzi on the square of Zuoz with its slender tower, the chapel San Bastiaun, the church of S-chanf
+    churches: [{ nave: [13.4, 49.6], tower: [24, 40], h: 52 }, { nave: [-46.8, 297.9], turret: 1 }, { nave: [1791.4, -998.5], tower: [1805, -1013], h: 40 }],
     // a real suit (2.5:1) comes down in the valley before Zuoz: this map flies a suit that glides about 6:1
     suit: { CD0: 0.0645, k: 0.1008, G0: -0.18 },
     go: 'Über Zuoz nach S-chanf',
@@ -123,7 +125,7 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
   W.forest = forest;
 
   // ---------------- houses ----------------
-  const houses = await loadBuildings(W, T, MAP.data, MAP.houses);
+  const houses = await loadBuildings(W, T, MAP.data, MAP);
   if (houses) W.boxesNear = houses.boxesNear;
 
   // per quality: tile error, finest zoom, tree range, radius of the mid-detail trees, radius of the card trees, extra coarseness far away
