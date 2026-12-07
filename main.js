@@ -1,6 +1,7 @@
 import * as THREE from './vendor/three.module.min.js';
 import { createPost } from './post.js';
-import { createFlier, createCanopy, STAND_Y, SHOULDER_Y } from './flier.js';
+import { createFlier, STAND_Y, SHOULDER_Y } from './flier.js';
+import { createCanopy } from './canopy.js';
 import { clamp, lerp, smooth, wrapAngle } from './util.js';
 import { aeroStep, G, AERO } from './aero.js';
 import { buildWorld, MAPS, MAP, MAP_ID } from './world.js';
@@ -15,7 +16,7 @@ const srand = () => { seed = (seed * 16807) % 2147483647; return (seed - 1) / 21
 const sr = (a, b) => a + srand() * (b - a);
 const pick = arr => arr[Math.floor(srand() * arr.length)];
 const params = new URLSearchParams(location.search);
-const AUTO = params.has('auto');
+const AUTO = params.has('auto'), DEBUG = params.has('debug');
 
 // ---------------- renderer ----------------
 const canvas = $('game');
@@ -185,8 +186,8 @@ const flier = createFlier(scene);
 const { rig, pivot, model } = flier;
 const poseFlier = (sweep, legSpread, turn, flutter, standing) => flier.pose(sweep, legSpread, turn, flutter, standing, time);
 
-// canopy
-const canopy = createCanopy(['#ff5a1f', '#ffd23a', '#ff5a1f', '#2f6fdf', '#ff5a1f', '#ffd23a', '#ff5a1f']);
+// canopy: a seven-cell wing in the colours of the suit
+const canopy = createCanopy(['#ff3f8e', '#ff6a2a', '#ffb52e', '#f4f1ea', '#ffb52e', '#ff6a2a', '#ff3f8e']);
 rig.add(canopy);
 
 // ---------------- particles ----------------
@@ -338,6 +339,10 @@ const P = {
   brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
   score: 0, prox: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, nearIds: new Set(), lowT: 0, cause: '',
 };
+// only for the eye: how the wing leans over the pilot (x: back, z: into the turn) and how his body hangs under it (bx, bz), each a pendulum
+const SW = { x: 0, vx: 0, z: 0, vz: 0, bx: -Math.PI / 2, bvx: 0, bz: 0, bvz: 0 };
+const RAG_REC = [];                // the rag doll of a crash, frame by frame, for the replay
+const CRASH_T = 3.4;               // seconds the pilot tumbles before the result is shown
 const BEST = { free: 0 };
 const BEST_KEY = { free: 'wingsuit-best-' + (MAP.best || MAP_ID) };
 try { BEST.free = +localStorage.getItem(BEST_KEY.free) || 0; } catch (e) {}
@@ -350,13 +355,16 @@ function hint(text) { if (text) { hintEl.textContent = text; hintEl.classList.ad
 
 function resetPlayer() {
   Object.assign(P, { armed: false, apFlare: false, stall: false, cl: 0.5, gam: 0, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, stallT: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
-    score: 0, prox: 0, proxScore: 0, mult: 1, highT: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '', pin: 0, slideBonus: 0 });
+    score: 0, prox: 0, proxScore: 0, mult: 1, highT: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '', pin: 0, slideBonus: 0,
+    steer: 0, vSteer: 0, flail: 0, rollIn: 0, settle: 0, drop: -1.9, ended: false });
+  Object.assign(SW, { x: 0, vx: 0, z: 0, vz: 0, bx: -Math.PI / 2, bvx: 0, bz: 0, bvz: 0 });
+  flier.ragdoll.sim.stop(); RAG_REC.length = 0;
   P.nearIds = new Set();
   if (HELI) { HELI.set(rideS, rideV); W.syncExit(); P.pos.set(START.x, START.y, START.z); } else fromExit(P.pos, 0, 0, -1.2);
   P.vel.set(0, 0, 0); P.h = START.h;
-  canopy.visible = false; canopy.scale.setScalar(1); canopy.position.set(0, SHOULDER_Y, 0); canopy.rotation.set(0, 0, 0); canopy.userData.k = 0; canopy.userData.settle(0);
+  canopy.visible = false; canopy.position.set(0, SHOULDER_Y, 0);
   pivot.rotation.set(-Math.PI / 2, 0, 0);    // standing
-  model.position.set(0, 0, 0);
+  model.position.set(0, 0, 0); model.rotation.set(0, 0, 0);
   pivot.position.set(0, STAND_Y, 0);
   rig.position.copy(P.pos); rig.rotation.set(0, START.h, 0);
 }
@@ -406,7 +414,9 @@ function deploy() {
   if (state !== 'fly') return;
   const agl = P.pos.y - groundOrWater(P.pos.x, P.pos.z);
   state = 'canopy'; stateT = 0; P.canopyT = 0;
-  canopy.visible = true; canopy.scale.set(0.05, 0.05, 0.05);
+  canopy.visible = true;
+  // the pilot chute pulls the wing out against the airflow: at first it trails straight behind, the pilot still lying in the wind
+  Object.assign(SW, { x: -(Math.PI / 2 + P.gamma) * 0.95, vx: 0, z: 0, vz: 0, bx: -(P.gamma + P.aoa), bvx: 0, bz: 0, bvz: 0 });
   chuteBtn.style.display = 'none'; hint('');
   sfx.open();
   const kmh = P.V * 3.6;
@@ -417,23 +427,53 @@ function deploy() {
   P.openAgl = agl;
 }
 
-function crash(cause) {
+// ob: the tree, pole or rock that was hit (the body wraps round it); solid: a wall, a wire, a car: most of the speed is gone at once
+const _spin = new THREE.Vector3();
+const ragGround = (x, z) => groundOrWater(x, z) - (isWater(x, z) ? 0.7 : 0);
+function crash(cause, ob = null, solid = !!ob) {
   if (state === 'crashed') return;
-  state = 'crashed'; stateT = 0; P.cause = cause;
+  state = 'crashed'; stateT = 0; P.cause = cause; P.ended = false;
   shake = 1.5; sfx.crash();
   chuteBtn.style.display = 'none'; hint('');
+  const wet = isWater(P.pos.x, P.pos.z);
   for (let i = 0; i < 60; i++) {
     spawn(P.pos.x, P.pos.y + 1, P.pos.z, P.vel.x * 0.3 + sr(-8, 8), sr(3, 14), P.vel.z * 0.3 + sr(-8, 8), sr(0.8, 1.8), sr(0.3, 1),
-      pick(['#8b6b4a', '#6f8f4a', '#a08a6a', SUIT, WING]));
+      wet ? pick(['#ffffff', '#dff3ff', '#bfe3f5']) : pick(['#8b6b4a', '#6f8f4a', '#a08a6a', SUIT, WING]));
   }
-  P.vel.multiplyScalar(0.0);
-  setTimeout(() => showEnd(false), 1800);
+  // from here the pilot is a rag doll: he keeps the speed he had and the terrain does the rest
+  rig.position.copy(P.pos);
+  if (solid) { P.vel.x *= 0.22; P.vel.z *= 0.22; P.vel.y = P.vel.y * 0.4 + 2; }
+  const k = Math.min(1, P.vel.length() / 30);
+  _spin.set(Math.cos(P.h), 0, -Math.sin(P.h)).multiplyScalar(sr(2, 5) * k + (solid ? sr(-3, 3) : 0));      // head over heels
+  _spin.x += sr(-2.5, 2.5) * k; _spin.y += sr(-3, 3) * k; _spin.z += sr(-2.5, 2.5) * k;
+  flier.ragdoll.start(P.vel, _spin, ob ? [[ob.x, ob.z, ob.r, ob.top]] : []);
+  P.crashH = P.h; RAG_REC.length = 0;
+}
+// the tumble after a crash; when the dust has settled the result comes up
+function crashStep(dt) {
+  const R = flier.ragdoll.sim;
+  if (R.active && !P.ended) {
+    const hit = R.step(dt, ragGround, isWater(R.cx, R.cz) ? 1 : 0);
+    P.pos.set(R.cx, R.cy, R.cz); P.V = R.speed;
+    if (hit > 3) {
+      const wet = isWater(R.cx, R.cz), gy = groundOrWater(R.cx, R.cz);
+      for (let i = Math.min(14, Math.round(hit * 0.6)); i > 0; i--) spawn(R.cx + sr(-0.8, 0.8), gy + 0.3, R.cz + sr(-0.8, 0.8), sr(-3, 3), sr(1, 3 + hit * 0.25), sr(-3, 3), sr(0.5, 1.1), sr(0.2, 0.55), wet ? pick(['#ffffff', '#dff3ff']) : pick(['#cfc6b4', '#a89a84', '#e6e2d8', '#8b7d68']), -7);
+      if (hit > 9) { shake = Math.max(shake, Math.min(0.8, hit * 0.04)); sfx.land(); }
+    }
+    RAG_REC.push({ t: stateT, p: R.p.slice() });
+  }
+  if (stateT > CRASH_T && !P.ended) { P.ended = true; showEnd(false); }
 }
 
+// lean of the collapsed wing so that it comes to lie on the ground behind the point it hangs from
+const dropFor = (x, y, z, h) => -(Math.PI / 2 + Math.asin(clamp((y - groundOrWater(x - Math.sin(h) * 6.8, z - Math.cos(h) * 6.8) - 0.3) / 7.1, -0.5, 0.98)));
 function land(quality, onObstacle, slide = false) {
   state = 'landed'; stateT = 0;
   sfx.land();
-  if (slide) { toast('BAUCHLANDUNG GESCHAFFT! 🤘'); sfx.win(); setTimeout(() => showEnd(true), 2400); return; }
+  // the wing falls back behind the pilot: lean it so that it comes to lie on the ground there
+  P.drop = dropFor(P.pos.x, P.pos.y + SHOULDER_Y, P.pos.z, P.h);
+  P.ended = false;                      // the result comes up 2.4 s later (see step)
+  if (slide) { toast('BAUCHLANDUNG GESCHAFFT! 🤘'); sfx.win(); return; }
   const dist = Math.hypot(P.pos.x - TX, P.pos.z - TZ);
   P.target = Math.round(Math.max(0, 1000 - dist * 12));
   P.land = quality === 2 ? 300 : quality === 1 ? 100 : 0;
@@ -443,7 +483,6 @@ function land(quality, onObstacle, slide = false) {
   else if (quality === 0) toast('Autsch, harte Landung!');
   else toast('Gelandet!');
   for (let i = 0; i < 24; i++) spawn(P.pos.x, P.pos.y + 0.3, P.pos.z, sr(-4, 4), sr(1, 4), sr(-4, 4), sr(0.6, 1.2), sr(0.2, 0.5), '#b9a77a', -6);
-  setTimeout(() => showEnd(true), 2400);
 }
 
 function totalScore() {
@@ -557,13 +596,25 @@ function flyStep(dt, inp) {
   if (P.stall && !wasStall) { toast('STRÖMUNGSABRISS!'); shake = Math.max(shake, 0.5); }
   P.vel.set(Math.sin(P.h) * Math.cos(P.gamma), Math.sin(P.gamma), Math.cos(P.h) * Math.cos(P.gamma)).multiplyScalar(P.V);
   P.aoa = lerp(P.aoa, P.stall ? 0.7 : 0.05 + (P.cl - 0.5) * 0.35, dt * 4);
+  // only for the eye (the flight above knows nothing of it): the arms steer ahead of the bank, a spring that overshoots a little;
+  // close to the stall the suit begins to shake, and in the stall the pilot thrashes
+  P.vSteer += ((inp.roll - P.steer) * 70 - P.vSteer * 8.5) * dt; P.steer += P.vSteer * dt;
+  const near = P.armed && !P.stall ? clamp((AERO.VSTALL + 5 - P.V) / 5, 0, 1) * 0.22 : 0;
+  P.flail = lerp(P.flail, P.stall ? 1 : near, Math.min(1, dt * (P.stall ? 7 : 3)));
 }
 
 function canopyStep(dt, inp) {
   P.canopyT += dt;
   const open = smooth(0, 1.6, P.canopyT);
-  canopy.scale.set(lerp(0.05, 1, open), lerp(0.05, 1, smooth(0, 0.8, P.canopyT)), lerp(0.05, 1, open));
   P.brake = lerp(P.brake, Math.max(0, inp.pitch), dt * 5);
+  P.rollIn = lerp(P.rollIn, P.canopyT > 2.4 ? inp.roll : 0, Math.min(1, dt * 6));
+  // only for the eye: the wing leans into the turn and dives, the pilot swings out under it a moment later; braking swings
+  // him forward. Right after the pull the wing comes up from behind and he swings in under it.
+  const w = lerp(1.5, 2.6, smooth(1.2, 2.4, P.canopyT));
+  SW.vx += ((Math.abs(P.rollIn) * 0.2 - P.brake * 0.3 - SW.x) * w * w - SW.vx * 0.9 * w) * dt; SW.x += SW.vx * dt;
+  SW.vz += ((P.rollIn * 0.5 - SW.z) * w * w - SW.vz * 0.8 * w) * dt; SW.z += SW.vz * dt;
+  SW.bvx += ((-Math.PI / 2 + 0.12 + clamp(SW.x, -0.7, 0.5) * 0.6 - SW.bx) * 20 - SW.bvx * 4.2) * dt; SW.bx += SW.bvx * dt;
+  SW.bvz += ((SW.z * 0.9 - SW.bz) * 26 - SW.bvz * 4) * dt; SW.bz += SW.bvz * dt;
   if (P.brake > 0.85) P.stallT += dt; else P.stallT = Math.max(0, P.stallT - dt * 2);
   const stall = P.stallT > 2.5 ? 5 : 0;
   P.h = wrapAngle(P.h - inp.roll * 0.75 * dt);
@@ -579,7 +630,7 @@ function canopyStep(dt, inp) {
 
 function step(dt) {
   stateT += dt;
-  const inp = AUTO ? autopilot() : readInput();
+  const inp = AUTO ? autopilot() : (DEBUG && window.__inp) || readInput();
 
   if (HELI && !replay.active) {
     // the helicopter flies its round whatever the pilot does; in the menu it waits in a hover
@@ -630,14 +681,18 @@ function step(dt) {
     if (Math.random() < dt * 30 && P.V > 2) spawn(P.pos.x + sr(-1, 1), P.pos.y + 0.3, P.pos.z + sr(-1, 1), sr(-3, 3) - P.vel.x * 0.1, sr(1, 4), sr(-3, 3) - P.vel.z * 0.1, sr(0.5, 1), sr(0.3, 0.7), pick(['#b9a77a', '#8fae5a', '#cfc2a0']), -5);
     let hit = null;
     forNearObs(P.pos.x, P.pos.z, o => { if (Math.hypot(P.pos.x - o.x, P.pos.z - o.z) < o.r + 0.5 && P.pos.y < o.top) hit = o; });
-    if (hit) return crash(hit.kind);
+    if (hit) return crash(hit.kind, hit);
     if (isWater(P.pos.x, P.pos.z)) return crash('Ins Wasser gerutscht');
     if (P.V < 0.8) {
       P.slideBonus = 400 + Math.round(Math.max(0, 600 - Math.hypot(P.pos.x - TX, P.pos.z - TZ) * 6));
       return land(1, null, true);
     }
     return;
-  } else return;
+  } else {
+    if (state === 'crashed') crashStep(dt);
+    else if (state === 'landed' && !P.ended && stateT > 2.4) { P.ended = true; showEnd(true); }
+    return;
+  }
 
   const prevX = P.pos.x, prevY = P.pos.y, prevZ = P.pos.z;
   P.pos.addScaledVector(P.vel, dt);
@@ -647,7 +702,7 @@ function step(dt) {
   const g = groundOrWater(P.pos.x, P.pos.z);
   const agl = P.pos.y - g;
   const overWater = isWater(P.pos.x, P.pos.z);
-  if (state === 'fly') recordSample(agl);
+  if (state === 'fly' || state === 'canopy') recordSample(agl);
 
   // obstacles
   let hitOb = null;
@@ -730,9 +785,9 @@ function step(dt) {
       }
       return crash(overWater ? W.waterName(P.pos.x, P.pos.z) : 'Boden');
     }
-    if (hitOb) return crash(hitOb.kind);
-    if (hitBox) return crash(hitBox.kind);
-    if (hitLine) return crash(hitLine);
+    if (hitOb) return crash(hitOb.kind, hitOb);
+    if (hitBox) return crash(hitBox.kind, null, true);
+    if (hitLine) return crash(hitLine, null, true);
     // proximity score: the lower and faster, the more; staying low raises the multiplier (up to x5)
     const near = Math.min(agl, wallD);
     if (near < 40) {
@@ -765,52 +820,71 @@ function step(dt) {
       return land(vs < 2.6 && hs < 7.5 ? 2 : vs < 4.6 ? 1 : 0, hitOb ? hitOb.kind : null);
     }
     if (hitOb && P.pos.y < hitOb.top - 1) { P.pos.y = hitOb.top; return land(0, hitOb.kind); }
-    if (hitBox) return crash(hitBox.kind);
-    if (hitLine) return crash(hitLine);
+    if (hitBox) return crash(hitBox.kind, null, true);
+    if (hitLine) return crash(hitLine, null, true);
     if (agl < 12) hint('⬇️ Jetzt bremsen!'); else hint('');
   }
 }
 
 // ---------------- visuals of the flier ----------------
+// the pilot in flight: limbs, head and the little movements of the body, from the state of the flight (the game and its replays)
+function flyPose(p, bank, steer, fl, V, sliding, sweep) {
+  const turn = bank / 1.05, lead = steer - turn;                               // the arms are ahead of the bank while a turn begins
+  const legSpread = sliding ? 0.1 : 0.2 + Math.max(0, p) * 0.08 - Math.max(0, -p) * 0.06 + fl * 0.08;
+  flier.fly({ sweep, legSpread, turn, steer: sliding ? 0 : steer, pin: p, flutter: sliding ? 0.004 : 0.01 * clamp(V / 60, 0, 1.5), flail: fl, speed: sliding ? 0 : clamp(V / 60, 0, 1.5), t: time });
+  if (sliding) return model.rotation.set(0, 0, 0);
+  model.rotation.set(fl * 0.14 * Math.sin(time * 5.1 + 1), -turn * 0.12 - lead * 0.08 + fl * 0.16 * Math.sin(time * 4.3), Math.sin(time * 2.3) * 0.025 - lead * 0.1 + fl * 0.24 * Math.sin(time * 6.7));
+}
+const flySweep = (p, fl) => 0.08 + (p > 0 ? p * 0.32 : p * 0.5) + fl * 0.2;
+// the pilot under his canopy and the canopy over him. a: { c: seconds since the pull, br: brake, ro: toggle left / right,
+// sx, sz: lean of the wing, bx, bz: how the body hangs, b: bank }; settle: 0 flying .. 1 the wing lies behind the pilot
+const _qx = new THREE.Quaternion(), _qz = new THREE.Quaternion(), _hands = [new THREE.Vector3(), new THREE.Vector3()];
+const AX = new THREE.Vector3(1, 0, 0), AZ = new THREE.Vector3(0, 0, 1), SHZ = 0.222 * 1.65;
+function hangPose(a, settle, landed, yaw = 0) {
+  const hangY = STAND_Y * (1 - Math.exp(-a.c * 3)), e = settle * settle * (3 - 2 * settle);
+  // the body hangs from the shoulders: turned into the turn, swinging with the lines
+  pivot.quaternion.setFromAxisAngle(AZ, a.bz * (1 - e)).multiply(_qx.setFromAxisAngle(AX, lerp(a.bx, -Math.PI / 2, e))).multiply(_qz.setFromAxisAngle(AZ, a.b * (1 - e)));
+  const k = smooth(0, 0.5, a.c);
+  _v.set(0, 0, SHZ).applyQuaternion(pivot.quaternion);
+  pivot.position.set(-_v.x * k, hangY + (SHZ - _v.y) * k, -_v.z * k);
+  model.rotation.set(0, 0, 0);
+  const pullR = a.c > 2.4 ? clamp(a.br + Math.max(0, a.ro) * 0.75, 0, 1) : 0, pullL = a.c > 2.4 ? clamp(a.br + Math.max(0, -a.ro) * 0.75, 0, 1) : 0;
+  if (landed) poseFlier(0, 0, 0, 0, true); else flier.poseCanopy(pullR, pullL, time, a.ro, smooth(0.15, 0.9, a.c), a.c < 0.45 ? Math.sin(a.c / 0.45 * Math.PI) : 0);
+  canopy.visible = true;
+  canopy.position.set(0, hangY + SHOULDER_Y - STAND_Y, 0);
+  flier.hand(0, _hands[0]); flier.hand(1, _hands[1]);
+  canopy.userData.update({ t: a.c, time, brakeL: pullL, brakeR: pullR, swingX: a.sx, swingZ: a.sz, settle: e, drop: P.drop, hands: landed ? null : _hands, yaw });
+}
+const _live = {};
 function updateFlierVisual(dt) {
+  if (state === 'crashed' && flier.ragdoll.sim.active) {
+    flier.ragdoll.apply(undefined, time);
+    if (canopy.visible) {
+      // the wing comes down after him, still on its lines
+      const R = flier.ragdoll.sim.p;
+      P.settle = Math.min(1, P.settle + dt * 0.8);
+      canopy.position.set(R[3] - rig.position.x, R[4] - rig.position.y, R[5] - rig.position.z);
+      canopy.userData.update({ t: Math.max(P.canopyT, 0.5), time, brakeL: 0, brakeR: 0, swingX: SW.x, swingZ: SW.z, settle: P.settle * P.settle * (3 - 2 * P.settle), drop: dropFor(R[3], R[4], R[5], P.crashH), yaw: P.crashH });
+    }
+    return;
+  }
   rig.position.copy(P.pos);
   rig.rotation.y = P.h;
   // on the skid the pilot leans with the machine, looking out of its side; letting go he turns into the wind
   if (HELI && (state === 'menu' || state === 'ride' || state === 'exit')) HELI.seat(rig, state === 'exit' ? 1 - smooth(0, 0.4, stateT) : 1);
   pivot.rotation.order = 'YXZ';
-  if (state === 'fly' || state === 'slide' || (state === 'crashed' && P.canopyT === 0)) {
+  if (state === 'fly' || state === 'slide') {
     const sliding = state === 'slide';
     const pitch = sliding ? 0.05 : P.gamma + P.aoa;
     pivot.rotation.x = lerp(pivot.rotation.x, -pitch, Math.min(1, dt * 8));
     pivot.rotation.z = lerp(pivot.rotation.z, sliding ? Math.sin(time * 9) * 0.05 : P.bank, Math.min(1, dt * 8));
     pivot.position.y = lerp(pivot.position.y, sliding ? 0.35 : 0, Math.min(1, dt * 3));
-    const p = P.pin || 0, turn = P.bank / 1.05;
-    const sweep = sliding ? -0.7 : P.stall ? 0.35 + Math.sin(time * 11) * 0.15 : 0.08 + (p > 0 ? p * 0.32 : p * 0.5);
+    const p = P.pin || 0, fl = sliding ? 0 : P.flail, sweep = sliding ? -0.7 : flySweep(p, fl);
     P.sweep = lerp(P.sweep ?? sweep, sweep, Math.min(1, dt * 7));
-    const legSpread = sliding ? 0.1 : 0.2 + Math.max(0, p) * 0.08 - Math.max(0, -p) * 0.06 + (P.stall ? 0.08 : 0);
-    const flutter = sliding ? 0.004 : 0.01 * clamp(P.V / 60, 0, 1.5) + (P.stall ? 0.03 : 0);
-    poseFlier(P.sweep, legSpread, turn, flutter, false);
-    flier.head.rotation.set(-p * 0.25, -turn * 0.45, 0);
-    model.rotation.y = lerp(model.rotation.y, -turn * 0.12, Math.min(1, dt * 5));
-    model.rotation.z = Math.sin(time * 2.3) * 0.025 * (sliding ? 0 : 1);
+    flyPose(p, P.bank, P.steer, fl, P.V, sliding, P.sweep);
   } else if (state === 'canopy' || state === 'landed') {
-    const hang = state === 'landed' ? -Math.PI / 2 : -Math.PI / 2 + 0.15;
-    pivot.rotation.x = lerp(pivot.rotation.x, hang, Math.min(1, dt * 4));
-    pivot.rotation.z = lerp(pivot.rotation.z, P.bank, Math.min(1, dt * 4));
-    pivot.position.y = lerp(pivot.position.y, STAND_Y, Math.min(1, dt * 3));
-    model.rotation.set(0, 0, 0);
-    if (state === 'landed') poseFlier(0, 0, 0, 0, true); else flier.poseCanopy(P.brake, P.bank, time);
-    canopy.position.y = pivot.position.y + SHOULDER_Y - STAND_Y;
-    if (state === 'landed') {
-      // the canopy falls back behind the pilot and deflates, still on its lines
-      const k = canopy.userData.k = Math.min(1, canopy.userData.k + dt * 0.7), e = k * k * (3 - 2 * k);
-      canopy.userData.settle(e);
-      canopy.rotation.x = lerp(-P.brake * 0.25, -1.86, e);
-      canopy.rotation.z = lerp(canopy.rotation.z, 0, dt * 3);
-    } else {
-      canopy.rotation.z = P.bank * 0.6;
-      canopy.rotation.x = -P.brake * 0.25;
-    }
+    if (state === 'landed') { P.settle = Math.min(1, P.settle + dt * 0.7); SW.bz = lerp(SW.bz, 0, Math.min(1, dt * 4)); }
+    hangPose(Object.assign(_live, { c: P.canopyT, br: P.brake, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz, b: P.bank }), P.settle, state === 'landed');
   } else {
     flier.pose(0, 0, 0, 0, true, time, state === 'exit' ? Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) : 0);   // knees bend for the push-off
   }
@@ -822,7 +896,7 @@ const _v = new THREE.Vector3(), _w = new THREE.Vector3();
 let camOverride = null;
 function updateCamera(dt) {
   if (camOverride) { camera.position.set(...camOverride[0]); camera.lookAt(...camOverride[1]); camera.fov = 60; camera.updateProjectionMatrix(); camera.userData.sky.position.copy(camera.position); return; }
-  let want, look, k = 5;
+  let want, look, k = 5, kl = 0;
   if (HELI && (state === 'ride' || state === 'exit')) {
     W.rideCam(_v, _w); want = _v; look = _w;
     k = 16;
@@ -842,10 +916,17 @@ function updateCamera(dt) {
     look = _w.set(P.pos.x + dx * 16, P.pos.y + dy * 16 - 0.6, P.pos.z + dz * 16);
     k = 16;
   } else if (state === 'canopy') {
-    const fx = Math.sin(P.h), fz = Math.cos(P.h);
-    want = _v.set(P.pos.x - fx * 17, P.pos.y + 5, P.pos.z - fz * 17);
-    look = _w.set(P.pos.x + fx * 22, P.pos.y - 8, P.pos.z + fz * 22);
+    // while the wing opens the camera stands off to the side, then it settles behind the pilot
+    const fx = Math.sin(P.h), fz = Math.cos(P.h), side = (1 - smooth(1.4, 3.6, P.canopyT)) * 9;
+    want = _v.set(P.pos.x - fx * 20 + fz * side, P.pos.y + 6, P.pos.z - fz * 20 - fx * side);
+    look = _w.set(P.pos.x + fx * 20, P.pos.y - 5, P.pos.z + fz * 20);
     k = 3;
+  } else if (state === 'crashed') {
+    // stays on the tumbling pilot, from behind the line he came in on, drifting round
+    const a = P.crashH + Math.PI + 0.45 + stateT * 0.2;
+    want = _v.set(P.pos.x + Math.sin(a) * 9, P.pos.y + 3.6, P.pos.z + Math.cos(a) * 9);
+    look = _w.set(P.pos.x, P.pos.y + 0.5, P.pos.z);
+    k = 4.5; kl = 10;
   } else {
     const a = time * 0.3;
     want = _v.set(P.pos.x + Math.sin(a) * 14, P.pos.y + 6, P.pos.z + Math.cos(a) * 14);
@@ -854,7 +935,7 @@ function updateCamera(dt) {
   }
   if (!camState.init) { camState.pos.copy(want); camState.look.copy(look); camState.init = true; }
   camState.pos.lerp(want, 1 - Math.exp(-dt * k));
-  camState.look.lerp(look, 1 - Math.exp(-dt * k * 1.5));
+  camState.look.lerp(look, 1 - Math.exp(-dt * (kl || k * 1.5)));
   const gmin = groundOrWater(camState.pos.x, camState.pos.z) + 1.5;
   if (camState.pos.y < gmin) camState.pos.y = gmin;
   camera.position.copy(camState.pos);
@@ -919,7 +1000,9 @@ function updateHud(dt) {
 const REC = [], EVENTS = [];
 let paused = false;
 function recordSample(agl) {
-  REC.push({ t: P.flightT, x: P.pos.x, y: P.pos.y, z: P.pos.z, h: P.h, g: P.gamma, b: P.bank, pin: P.pin || 0, st: !!P.stall, aoa: P.aoa, agl, V: P.V });
+  const c = state === 'canopy' ? P.canopyT : 0;
+  REC.push({ t: P.flightT, x: P.pos.x, y: P.pos.y, z: P.pos.z, h: P.h, g: P.gamma, b: P.bank, pin: P.pin || 0, st: !!P.stall, aoa: P.aoa, agl, V: P.V, rs: P.steer, fl: P.flail,
+    c, br: P.brake, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz });
 }
 function sampleAt(t, out) {
   let lo = 0, hi = REC.length - 1;
@@ -928,7 +1011,8 @@ function sampleAt(t, out) {
   while (hi - lo > 1) { const m = (lo + hi) >> 1; if (REC[m].t <= t) lo = m; else hi = m; }
   const a = REC[lo], b = REC[hi], f = (t - a.t) / Math.max(1e-6, b.t - a.t);
   out.t = t; out.st = a.st;
-  for (const k of ['x', 'y', 'z', 'g', 'b', 'pin', 'aoa', 'agl', 'V']) out[k] = lerp(a[k], b[k], f);
+  for (const k of ['x', 'y', 'z', 'g', 'b', 'pin', 'aoa', 'agl', 'V', 'rs', 'fl', 'c', 'br', 'ro', 'sx', 'sz', 'bx', 'bz']) out[k] = lerp(a[k], b[k], f);
+  if (!a.c) out.c = 0;                // the pull itself is a cut, not a blend
   out.h = a.h + wrapAngle(b.h - a.h) * f;
   return out;
 }
@@ -939,10 +1023,11 @@ const MODE_NAMES = { side: 'Streckenrand', ahead: 'Frontal', below: 'Boden-Cam',
 const MODE_FRAME = { side: 70, ahead: 60, below: 0, high: 80, tele: 55, behind: 65 };
 function buildClips(crashed) {
   if (REC.length < 40) return [];
-  const t0 = REC[0].t + 6, tEnd = REC[REC.length - 1].t;
+  let nFly = REC.length; while (nFly > 0 && REC[nFly - 1].c) nFly--;          // samples under the canopy follow the flight
+  const t0 = REC[0].t + 6, tEnd = REC[REC.length - 1].t, tFly = REC[Math.max(0, nFly - 1)].t;
   // highlights: bonus moments first, then the lowest fast passes
   const cands = EVENTS.filter(e => e.t > t0).map(e => ({ t: e.t, w: 3 + e.pts / 100, label: e.label }));
-  for (let i = 20; i < REC.length - 20; i += 4) {
+  for (let i = 20; i < nFly - 20; i += 4) {
     const a = REC[i];
     if (a.t < t0 || a.agl > 20) continue;
     let isMin = true;
@@ -953,21 +1038,25 @@ function buildClips(crashed) {
   const picked = [];
   for (const c of cands) {
     if (picked.length >= (crashed ? 5 : 6)) break;
-    if (crashed && c.t > tEnd - 3.5) continue;
+    if (crashed && c.t > tFly - 3.5) continue;
     if (picked.some(p => Math.abs(p.t - c.t) < 3)) continue;
     picked.push(c);
   }
   if (!picked.length && !crashed) {   // nothing special: show the lowest moment
-    let lo = REC[0]; for (const a of REC) if (a.t > t0 && a.agl < lo.agl) lo = a;
+    let lo = REC[0]; for (let i = 0; i < nFly; i++) { const a = REC[i]; if (a.t > t0 && a.agl < lo.agl) lo = a; }
     picked.push({ t: lo.t, label: `${Math.round(lo.agl)} m über Grund` });
   }
   picked.sort((a, b) => a.t - b.t);
-  const clips = picked.map(c => ({ key: c.t, start: Math.max(REC[0].t, c.t - 3.2), end: Math.min(tEnd, c.t + 2.6), label: c.label, speed: 1 }));
-  if (crashed) clips.push({ key: tEnd, start: Math.max(REC[0].t, tEnd - 4), end: tEnd, label: 'CRASH: ' + P.cause, speed: 1, crash: true });
+  const clips = picked.map(c => ({ key: c.t, start: Math.max(REC[0].t, c.t - 3.2), end: Math.min(tFly, c.t + 2.6), label: c.label, speed: 1 }));
+  // under the canopy: the opening, and the landing (or what came instead of it)
+  if (tEnd - tFly > 3) clips.push({ key: tFly + 1.4, start: Math.max(REC[0].t, tFly - 2), end: Math.min(tEnd, tFly + 4.6), label: 'Schirmöffnung', speed: 1, frame: 34, modes: ['side', 'behind', 'high', 'tele'] });
+  if (!crashed && tEnd - tFly > 9) clips.push({ key: tEnd - 0.6, start: tEnd - 5, end: tEnd, label: 'Landung', speed: 1, frame: 30, modes: ['side', 'ahead', 'below', 'tele'] });
+  const tumble = RAG_REC.length ? RAG_REC[RAG_REC.length - 1].t : 0;
+  if (crashed) clips.push({ key: tEnd, start: Math.max(REC[0].t, tEnd - 4), end: tEnd + tumble, hit: tEnd, label: 'CRASH: ' + P.cause, speed: 1, crash: true, frame: tEnd - tFly > 1 ? 40 : 0, modes: ['side', 'high', 'tele', 'behind'] });
   if (HELI && tEnd - REC[0].t > 9) clips.unshift({ key: REC[0].t + 1.5, start: REC[0].t, end: REC[0].t + 5, label: 'Absprung aus dem Heli', speed: 1 });   // the montage opens with letting go of the skid
   let prev = '';
   for (const c of clips) {
-    c.mode = pick(CAM_MODES.filter(m => m !== prev)); prev = c.mode;
+    c.mode = pick((c.modes || CAM_MODES).filter(m => m !== prev)); prev = c.mode;
     c.side = srand() < 0.5 ? -1 : 1; c.r = [srand(), srand(), srand()];
   }
   return clips;
@@ -1014,7 +1103,7 @@ function updateTrail(t, a) {
     pos[k] = px - sx; pos[k + 1] = py - sy; pos[k + 2] = pz - sz;
     pos[k + 3] = px + sx; pos[k + 4] = py + sy; pos[k + 5] = pz + sz;
     _tcol.copy(_tc0).lerp(_tc1, u);
-    const al = Math.pow(1 - u, 1.4) * 0.8 * (tt <= REC[0].t ? 0 : 1);
+    const al = Math.pow(1 - u, 1.4) * 0.8 * (tt <= REC[0].t || _tp.c > 0 ? 0 : 1);
     for (const o of [i * 8, i * 8 + 4]) { col[o] = _tcol.r; col[o + 1] = _tcol.g; col[o + 2] = _tcol.b; col[o + 3] = al; }
   }
   trail.geometry.attributes.position.needsUpdate = true;
@@ -1023,7 +1112,7 @@ function updateTrail(t, a) {
 }
 function beginClip() {
   const c = replay.clips[replay.i];
-  replay.t = c.start;
+  replay.t = c.start; c.done = false;
   const k = sampleAt(c.key, {});
   const fx = Math.sin(k.h), fz = Math.cos(k.h), rx = -fz, rz = fx;
   // points along the clip the camera has to see
@@ -1072,33 +1161,44 @@ function beginClip() {
   camState.init = false;
 }
 function applyPose(a) {
-  rig.position.set(a.x, a.y, a.z); rig.rotation.y = a.h;
+  rig.position.set(a.x, a.y, a.z); rig.rotation.set(0, a.h, 0);
+  if (a.c > 0) return hangPose(a, 0, false);
   pivot.rotation.order = 'YXZ';
-  pivot.rotation.x = -(a.g + a.aoa); pivot.rotation.z = a.b; pivot.position.y = 0;
-  const p = a.pin, turn = a.b / 1.05;
-  const sweep = a.st ? 0.35 + Math.sin(time * 11) * 0.15 : 0.08 + (p > 0 ? p * 0.32 : p * 0.5);
-  const legSpread = 0.2 + Math.max(0, p) * 0.08 - Math.max(0, -p) * 0.06 + (a.st ? 0.08 : 0);
-  poseFlier(sweep, legSpread, turn, 0.01 * clamp(a.V / 60, 0, 1.5), false);
-  flier.head.rotation.set(-p * 0.25, -turn * 0.45, 0);
-  model.rotation.set(0, -turn * 0.12, 0);
+  pivot.rotation.set(-(a.g + a.aoa), 0, a.b); pivot.position.set(0, 0, 0);
+  flyPose(a.pin, a.b, a.rs, a.fl, a.V, false, flySweep(a.pin, a.fl));
   canopy.visible = false;
+}
+// the rag doll as it was t seconds after the crash
+const _ragF = new Float32Array(51);
+function ragFrame(t) {
+  let i = 0; while (i < RAG_REC.length - 2 && RAG_REC[i + 1].t < t) i++;
+  const A = RAG_REC[i], B = RAG_REC[Math.min(i + 1, RAG_REC.length - 1)], f = clamp((t - A.t) / Math.max(1e-6, B.t - A.t), 0, 1);
+  for (let k = 0; k < 51; k++) _ragF[k] = A.p[k] + (B.p[k] - A.p[k]) * f;
+  return _ragF;
 }
 const _rl = new THREE.Vector3();
 function replayUpdate(dt) {
   let c = replay.clips[replay.i];
   replay.t += dt * c.speed;
+  if (c.crash && !c.done && replay.t >= c.hit) {
+    c.done = true;
+    const a = REC[REC.length - 1];
+    for (let i = 0; i < 40; i++) spawn(a.x, a.y + 1, a.z, sr(-8, 8), sr(3, 12), sr(-8, 8), sr(0.8, 1.6), sr(0.3, 0.9), pick(['#8b6b4a', '#6f8f4a', '#a08a6a', SUIT, WING]));
+    shake = 0.5;
+  }
   if (replay.t >= c.end) {
-    if (c.crash) {
-      const a = REC[REC.length - 1];
-      for (let i = 0; i < 40; i++) spawn(a.x, a.y + 1, a.z, sr(-8, 8), sr(3, 12), sr(-8, 8), sr(0.8, 1.6), sr(0.3, 0.9), pick(['#8b6b4a', '#6f8f4a', '#a08a6a', SUIT, WING]));
-      shake = 0.5;
-    }
     replay.i = (replay.i + 1) % replay.clips.length;
     beginClip();
     c = replay.clips[replay.i];
   }
   const a = sampleAt(replay.t, replay.cur);
-  applyPose(a);
+  if (c.crash && replay.t > c.hit && RAG_REC.length) {
+    // after the impact: the tumble as it happened
+    const f = ragFrame(replay.t - c.hit);
+    flier.ragdoll.apply(f, time);
+    a.x = (f[0] + f[3]) / 2; a.y = (f[1] + f[4]) / 2; a.z = (f[2] + f[5]) / 2; a.V = 0;
+    if (canopy.visible) { canopy.position.set(f[3] - rig.position.x, f[4] - rig.position.y, f[5] - rig.position.z); const k = smooth(0, 1.2, replay.t - c.hit); canopy.userData.update({ t: 9, time, swingX: a.sx, swingZ: a.sz, settle: k, drop: dropFor(f[3], f[4], f[5], P.crashH), yaw: P.crashH }); }
+  } else applyPose(a);
   if (HELI) HELI.set(exitS + HELI.speed * replay.t);          // the helicopter where it was at that moment
   replay.pos.set(a.x, a.y, a.z);
   // camera operator: fixed tripod, pans after the pilot with a little lag, zooms to keep him framed
@@ -1106,12 +1206,12 @@ function replayUpdate(dt) {
   if (shake > 0) { camera.position.x += sr(-1, 1) * shake * 0.3; camera.position.y += sr(-1, 1) * shake * 0.3; shake = Math.max(0, shake - dt * 1.5); }
   // zoom so the pilot stays readable, pilot a little below the centre so the landscape shows
   const dist = camera.position.distanceTo(_rl.set(a.x, a.y, a.z));
-  const F = MODE_FRAME[c.mode];
+  const F = c.crash && replay.t > c.hit ? 20 : c.frame || MODE_FRAME[c.mode];          // the lens closes in on the tumble
   const fovT = F ? clamp(2 * Math.atan(F / 2 / dist) * 180 / Math.PI, 18, 70) : 80;
   const fov = replay.snap ? fovT : lerp(camera.fov, fovT, 1 - Math.exp(-dt * 4));
   // the lower half of the screen holds the results / pause buttons: keep the pilot in the upper half
   const lift = -dist * Math.tan(fov * Math.PI / 360) * 0.32;
-  _rl.y += lift;
+  _rl.y += lift + (a.c > 0 ? 4.5 : 0);          // under the canopy: pilot and wing in the picture
   if (!replay.look) replay.look = _rl.clone();
   replay.look.lerp(_rl, 1 - Math.exp(-dt * c.speed * 14));
   camera.up.set(0, 1, 0);

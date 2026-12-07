@@ -1,4 +1,5 @@
 import * as THREE from './vendor/three.module.min.js';
+import { createRagdoll, RAG_N } from './ragdoll.js';
 
 // Wingsuit pilot, modelled in metres (a 1.80 m person, scaled up a little for the camera).
 // Pilot frame: +z = head, -y = belly / face, +y = back, the pilot's right side is -x.
@@ -467,84 +468,127 @@ export function createFlier(scene, opts = {}) {
     tilt.rotation.x = standing ? 0 : -0.62;                                    // prone: look ahead
     wings(standing ? 0.22 : 1, standing ? 0 : flutter);
   }
-  // hanging under the canopy: hands on the toggles (brake 0..1 pulls them down), legs relaxed
-  function poseCanopy(brake, turn, t) {
+  // hanging under the canopy: hands on the toggles (pull 0..1 brings them down), legs relaxed, the head looks where the turn goes.
+  // w: 0 = still lying in the wind as the canopy comes out .. 1 = hanging; thr: the right hand reaches back and throws the pilot chute
+  function poseCanopy(pullR, pullL, t, look = 0, w = 1, thr = 0) {
     time = t;
+    const br = (pullR + pullL) / 2;
+    for (let k = 0; k < 2; k++) {
+      const a = arms[k], l = legs[k], sx = a.sx, pull = k ? pullL : pullR;
+      a.sh.rotation.set(0, -(lerp(0.1, lerp(1.05, -1.05, pull), w) - (k ? 0 : thr * 1.25)) * sx, lerp(0.06, -0.3, w) * sx);
+      a.el.rotation.set(0, lerp(0.07, -lerp(0.5, 0.2, pull), w) * sx, lerp(0, -0.25, w) * sx);
+      l.hip.rotation.set(lerp(0.03, -0.3 + br * 0.2 + wob(t, 3 + k * 2) * 0.04, w), lerp(-0.2, -0.07, w) * sx, 0);
+      l.knee.rotation.set(lerp(0.06, 0.5 - br * 0.35 + wob(t, 5 + k * 2) * 0.05, w), 0, 0); l.ankle.rotation.set(lerp(1.08, 0.2, w), 0, 0);
+    }
+    head.rotation.set(wob(t * 0.6, 9) * 0.05 * w, 0, (-look * 0.5 + wob(t * 0.5, 4) * 0.08) * w); tilt.rotation.x = lerp(-0.62, 0.1, w);
+    wings(lerp(1, 0.22, w), 0.004);
+  }
+  // flying and alive: the arms steer before the body banks, every limb works a little against the wind,
+  // and in a stall (flail 0..1) there is no air to lean on: arms row, legs pedal, the wings go slack.
+  // o: { sweep, legSpread, turn (bank, -1..1), steer (the arms' part, leads the bank), pin (pitch input -1..1), flutter, flail, speed (0..1.5), t }
+  const wob = (t, s) => Math.sin(t * 1.7 + s) * 0.5 + Math.sin(t * 2.9 + s * 2.3) * 0.3 + Math.sin(t * 4.7 + s * 3.1) * 0.2;
+  function fly(o) {
+    const t = time = o.t, f = o.flail || 0, turn = o.turn, st = o.steer ?? turn, p = o.pin || 0, sp = o.speed ?? 1;
+    for (let k = 0; k < 2; k++) {
+      const a = arms[k], l = legs[k], sx = a.sx, ph = k * 2.4;
+      const inside = Math.max(0, -st * sx);                                    // sx = -1 is the right arm: the inner one in a right turn
+      const buf = sp * (Math.sin(t * 23 + ph) * 0.012 + Math.sin(t * 31 + ph * 2) * 0.008);
+      // the inner arm is pulled in and back and dips, the outer one reaches out
+      const sw = o.sweep + st * sx * 0.3 + wob(t, 1 + ph) * 0.045 + buf;
+      let shX = st * 0.3 + wob(t, 5 + ph) * 0.05, shY = -sw * sx;
+      let shZ = (0.06 - turn * sx * 0.1 - st * sx * 0.13 + Math.max(0, p) * 0.07 + wob(t, 3 + ph) * 0.03 + buf) * sx;
+      let elY = (0.07 + inside * 0.4 + Math.max(0, -p) * 0.2) * sx, elZ = -inside * 0.1 * sx;
+      // the legs trail like a rudder, the inner knee gives
+      let hipX = 0.03 + st * sx * 0.07 + wob(t, 7 + ph) * 0.025, hipY = -o.legSpread * sx + st * 0.07 + wob(t, 9 + ph) * 0.02;
+      let kneeX = 0.06 + inside * 0.22 + Math.max(0, -p) * 0.1 + Math.abs(wob(t, 11 + ph)) * 0.04, ankleX = 1.08;
+      if (f > 0) {
+        const w1 = t * 13.5 + k * 2.1, w2 = t * 9.3 + k * 4.4, w3 = t * 17.1 + k * 1.3, kick = t * 10.5 + k * Math.PI;
+        shY += f * (0.3 * Math.sin(w2) + 0.18 * Math.sin(w3 * 0.7 + 1)) * sx;                       // rowing
+        shZ += f * (0.2 + 0.5 * Math.sin(w1) + 0.22 * Math.sin(w2 * 1.3 + 1)) * sx;                 // flapping
+        shX += f * 0.7 * Math.sin(w2 + 1.3);
+        elY -= f * (0.4 + 0.4 * Math.sin(w1 + 0.8)) * sx; elZ += f * (0.1 + 0.45 * Math.sin(w3)) * sx;
+        hipX += f * (-0.3 + 0.42 * Math.sin(kick)); hipY += f * 0.1 * Math.sin(t * 7.3 + k);       // pedalling, the legs take turns
+        kneeX += f * (0.6 + 0.55 * Math.sin(kick + 1.1)); ankleX -= f * (0.5 + 0.3 * Math.sin(kick));
+      }
+      a.sh.rotation.set(shX, shY, shZ); a.el.rotation.set(0, elY, elZ);
+      l.hip.rotation.set(hipX, hipY, 0); l.knee.rotation.set(kneeX, 0, 0); l.ankle.rotation.set(ankleX, 0, 0);
+    }
+    // the head leads into the turn, glances about, and is thrown around in a stall
+    head.rotation.set(-p * 0.25 + wob(t * 0.7, 23) * 0.04 + f * 0.3 * Math.sin(t * 8.7), -turn * 0.28 - st * 0.24 + wob(t * 0.6, 20) * 0.1 * (1 - f) + f * 0.45 * Math.sin(t * 6.1 + 1), f * 0.2 * Math.sin(t * 11.3));
+    tilt.rotation.x = -0.62 + f * 0.25;
+    wings(1 - f * (0.42 + 0.2 * Math.sin(t * 15)), o.flutter + f * 0.04);
+  }
+
+  // where the hand of arm k (0 = right, 1 = left) holds the toggle, in the frame of the rig
+  function hand(k, out) {
+    const a = arms[k];
+    a.sh.updateMatrix(); a.el.updateMatrix(); model.updateMatrix(); pivot.updateMatrix();
+    return toModel(a.el, out.set((FORE + 0.07) * a.sx, -0.02, 0)).applyMatrix4(model.matrix).applyMatrix4(pivot.matrix);
+  }
+
+  // ---- rag doll (the crash): the joints follow seventeen points that are thrown at the terrain in ragdoll.js
+  const S = model.scale.x, NECK = new THREE.Vector3(0, -0.004, 0.335);
+  const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _q2 = new THREE.Quaternion(), _x = V(), _y = V(), _z = V(), _o = V(), _d = V(), _d2 = V(), _f = V();
+  // the points of the current pose: pelvis, chest, head, pairs of shoulders, elbows, hands, hips, knees, feet, belly, back
+  function points(out, world) {
+    for (const a of arms) { a.sh.updateMatrix(); a.el.updateMatrix(); }
+    for (const l of legs) { l.hip.updateMatrix(); l.knee.updateMatrix(); }
+    if (world) rig.updateMatrixWorld(true);
+    const put = (i, v) => { if (world) v.applyMatrix4(model.matrixWorld); else v.multiplyScalar(S); out[i * 3] = v.x; out[i * 3 + 1] = v.y; out[i * 3 + 2] = v.z; };
+    put(0, _p.set(0, 0, HIP.z)); put(1, _p.set(0, 0, SH.z)); put(2, _p.set(0, 0, 0.46));
     for (let k = 0; k < 2; k++) {
       const a = arms[k], l = legs[k], sx = a.sx;
-      const pull = clamp(brake + Math.max(0, -turn * sx) * 0.6, 0, 1);
-      a.sh.rotation.set(0, -lerp(1.05, -1.05, pull) * sx, -0.3 * sx); a.el.rotation.set(0, -lerp(0.5, 0.2, pull) * sx, -0.25 * sx);
-      l.hip.rotation.set(-0.3 + brake * 0.2, -0.07 * sx, 0); l.knee.rotation.set(0.5 - brake * 0.35, 0, 0); l.ankle.rotation.set(0.2, 0, 0);
+      put(3 + k, _p.set(SH.x * sx, SH.y, SH.z)); put(5 + k, toModel(a.sh, _p.set(UPPER * sx, 0, 0))); put(7 + k, toModel(a.el, _p.set((FORE + 0.06) * sx, 0, 0)));
+      put(9 + k, _p.set(HIP.x * sx, HIP.y, HIP.z)); put(11 + k, toModel(l.hip, _p.set(0, 0, -THIGH))); put(13 + k, toModel(l.knee, _p.set(0, 0, -SHIN)));
     }
-    head.rotation.set(0, 0, 0); tilt.rotation.x = 0.1;
-    wings(0.22, 0.004);
+    put(15, _p.set(0, -0.13, -0.06)); put(16, _p.set(0, 0.15, -0.04));
+    return out;
+  }
+  function ragApply(p) {
+    const g = (i, v) => v.set(p[i * 3], p[i * 3 + 1], p[i * 3 + 2]);
+    g(1, _z).sub(g(0, _o)).normalize();                                        // pelvis -> chest is the pilot's z
+    g(4, _x).sub(g(3, _d)); _x.addScaledVector(_z, -_x.dot(_z)).normalize();   // right -> left shoulder his x
+    _y.crossVectors(_z, _x);
+    pivot.quaternion.setFromRotationMatrix(_m.makeBasis(_x, _y, _z));
+    g(0, _o).lerp(g(1, _d), -HIP.z / (SH.z - HIP.z));                          // the origin of the model between pelvis and chest
+    rig.position.copy(_o); rig.rotation.set(0, 0, 0); pivot.position.set(0, 0, 0); model.rotation.set(0, 0, 0); model.position.set(0, 0, 0);
+    _q.copy(pivot.quaternion).invert();
+    const loc = (i, v) => g(i, v).sub(_o).applyQuaternion(_q).multiplyScalar(1 / S);
+    for (let k = 0; k < 2; k++) {
+      const a = arms[k], l = legs[k], sx = a.sx;
+      loc(5 + k, _a); loc(7 + k, _b);
+      _d.copy(_a).sub(_p.set(SH.x * sx, SH.y, SH.z)).normalize();
+      a.sh.quaternion.setFromUnitVectors(_f.set(sx, 0, 0), _d);
+      _d2.copy(_b).sub(_a).normalize().applyQuaternion(_q2.copy(a.sh.quaternion).invert());
+      a.el.quaternion.setFromUnitVectors(_f, _d2);
+      // the thigh points at the knee and is turned about itself so that the knee folds the way knees do
+      loc(11 + k, _a); loc(13 + k, _b);
+      _d.copy(_a).sub(_p.set(HIP.x * sx, HIP.y, HIP.z)).normalize();
+      _d2.copy(_b).sub(_a).normalize();
+      _e1.copy(_d2).addScaledVector(_d, -_d2.dot(_d));                          // the part of the shin across the thigh
+      const bend = _e1.length(), wgt = clamp((bend - 0.05) / 0.3, 0, 1);
+      _e2.set(0, 1, 0).addScaledVector(_d, -_d.y); if (_e2.lengthSq() < 1e-4) _e2.set(1, 0, 0); _e2.normalize();
+      _e1.multiplyScalar(wgt / Math.max(bend, 1e-6)).addScaledVector(_e2, 1 - wgt);
+      _e1.addScaledVector(_d, -_e1.dot(_d)).normalize();
+      _c.copy(_d).negate(); _n.crossVectors(_e1, _c);
+      l.hip.quaternion.setFromRotationMatrix(_m.makeBasis(_n, _e1, _c));
+      l.knee.rotation.set(Math.acos(clamp(_d.dot(_d2), -1, 1)), 0, 0); l.ankle.rotation.set(0.5, 0, 0);
+    }
+    loc(2, _a); _d.copy(_a).sub(NECK).normalize();
+    head.quaternion.setFromUnitVectors(_f.set(0, 0, 1), _d); tilt.rotation.x = -0.25;
+    wings(0.3, 0.003);
   }
   pose(0.08, 0.2, 0, 0, false, 0);                                             // fixes the print coordinates of the wings
+  const sim = createRagdoll(points(new Float32Array(RAG_N * 3), false)), ragBuf = new Float32Array(RAG_N * 3);
+  const ragdoll = {
+    sim,
+    // let go of the current pose with this velocity and spin (world frame); obstacles: upright cylinders [x, z, radius, top]
+    start(vel, spin, obstacles) { sim.start(points(ragBuf, true), vel.x, vel.y, vel.z, spin.x, spin.y, spin.z, obstacles); },
+    apply(p = sim.p, t = time) { time = t; ragApply(p); },
+  };
   pose(0, 0, 0, 0, true, 0);
-  return { rig, pivot, model, head, pose, poseCanopy };
+  return { rig, pivot, model, head, pose, poseCanopy, fly, hand, ragdoll };
 }
 
 // pivot height above the feet when the pilot stands or hangs upright, and where the risers meet the shoulders (rig units)
 export const STAND_Y = 2.1, SHOULDER_Y = STAND_Y + 0.42;
-
-// ram-air canopy: a curved row of airfoil cells in the given colours, lines to four risers.
-// Origin: the pilot's shoulders, so it grows and tilts around the pilot.
-// canopy.userData.settle(k): 0 = flying, 1 = collapsed on the ground behind the pilot (still on its lines)
-export function createCanopy(cols) {
-  const canopy = new THREE.Group(), wing = new THREE.Group();
-  const cells = cols.length, span = 9, R = 9, H = 7, w = span / cells + 0.02;
-  wing.position.y = H; canopy.add(wing);
-  // airfoil section (z forward, y up), extruded across the cell
-  const prof = [[1.7, -0.02], [1.66, 0.2], [1.45, 0.36], [1.1, 0.43], [0.5, 0.4], [-0.3, 0.27], [-1.1, 0.1], [-1.7, 0], [-1.0, -0.1], [0.2, -0.17], [1.2, -0.17], [1.6, -0.12]];
-  const pos = [], n = prof.length;
-  for (let k = 0; k < n; k++) {
-    const [z0, y0] = prof[k], [z1, y1] = prof[(k + 1) % n];
-    pos.push(-w / 2, y0, z0, w / 2, y0, z0, w / 2, y1, z1, -w / 2, y0, z0, w / 2, y1, z1, -w / 2, y1, z1);
-    for (const x of [-w / 2, w / 2]) pos.push(x, 0.1, 0, x, y0, z0, x, y1, z1);
-  }
-  const cellGeo = new THREE.BufferGeometry();
-  cellGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); cellGeo.computeVertexNormals();
-  const mats = {};
-  for (let i = 0; i < cells; i++) {
-    const a = ((i + 0.5) / cells - 0.5) * span / R;
-    const mat = mats[cols[i]] || (mats[cols[i]] = new THREE.MeshLambertMaterial({ color: cols[i], flatShading: true, side: THREE.DoubleSide }));
-    const m = new THREE.Mesh(cellGeo, mat);
-    m.position.set(Math.sin(a) * R, Math.cos(a) * R - R, 0);
-    m.rotation.z = -a;
-    m.castShadow = true;
-    wing.add(m);
-  }
-  // lines: from points on the wing (wing frame) down to the top of the risers
-  const tops = [], lp = [];
-  for (let i = 0; i <= cells; i++) {
-    const t = i / cells - 0.5, a = t * span / R;
-    for (const s of t < -0.01 ? [-1] : t > 0.01 ? [1] : [-1, 1])
-      for (const zz of [-1, 1]) { tops.push(Math.sin(a) * R, Math.cos(a) * R - R - 0.15, zz * 1.25); lp.push(0, 0, 0, s * 0.33, 0.9, zz * 0.09); }
-  }
-  const lineGeo = new THREE.BufferGeometry();
-  lineGeo.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
-  const lines = new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ color: '#2c2c30' }));
-  lines.frustumCulled = false;
-  canopy.add(lines);
-  const riserMat = new THREE.MeshLambertMaterial({ color: '#17181b' });
-  for (const s of [-1, 1]) for (const zz of [-1, 1]) {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.92, 0.025), riserMat);
-    m.position.set(s * 0.315, 0.45, zz * 0.05); m.rotation.set(zz * 0.045, 0, -s * 0.035);
-    canopy.add(m);
-  }
-  let last = -1;
-  canopy.userData.settle = k => {
-    if (k === last) return; last = k;
-    wing.rotation.x = 1.72 * k; wing.scale.y = lerp(1, 0.4, k);
-    const c = Math.cos(wing.rotation.x), sn = Math.sin(wing.rotation.x), arr = lineGeo.attributes.position.array;
-    for (let i = 0; i < tops.length / 3; i++) {
-      const y = tops[i * 3 + 1] * wing.scale.y, z = tops[i * 3 + 2];
-      arr[i * 6] = tops[i * 3]; arr[i * 6 + 1] = H + y * c - z * sn; arr[i * 6 + 2] = y * sn + z * c;
-    }
-    lineGeo.attributes.position.needsUpdate = true;
-  };
-  canopy.userData.settle(0);
-  canopy.position.y = SHOULDER_Y;
-  canopy.visible = false;
-  return canopy;
-}
