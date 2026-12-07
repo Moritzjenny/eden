@@ -190,7 +190,7 @@ export function createCanopy(cols) {
   canopy.add(bag);
 
   // ----- state of this frame and the shape functions
-  const S = { t: 9, time: 0, k: 0, H, bs: 1, unf: 1, slider: 0, spread: 1, brakeL: 0, brakeR: 0, flap: 1, breath: 0, pitch: TRIM };
+  const S = { t: 9, time: 0, k: 0, H, bs: 1, unf: 1, slider: 0, spread: 1, brakeL: 0, brakeR: 0, flap: 1, breath: 0, pitch: TRIM, st: 0 };
   const C = {}, C2 = {};
   // a section of the wing at u (0 = the pilot's right tip .. 1 = left tip)
   function column(c, u) {
@@ -206,6 +206,15 @@ export function createCanopy(cols) {
     c.nx = sa * ct; c.ny = ca * ct; c.nz = st;                                 // up out of the top skin
     c.fx = -sa * st; c.fy = -ca * st; c.fz = ct;                               // along the chord, towards the nose
     c.brake = lerp(S.brakeR, S.brakeL, smooth(-0.06, 0.06, xs)) * smooth(0.1, 0.45, a2);    // no brake lines on the middle cell
+    c.dz = 0;
+    if (S.st > 0) {
+      // full stall: no air comes in at the nose any more. The middle goes first, the end cells keep a little; the wing bends
+      // into a horseshoe (tips forward, middle back), sags, and the slack cloth heaves
+      const hv = Math.sin(S.time * 7.3 + u * 6) * 0.5 + Math.sin(S.time * 11.9 + u * 13) * 0.5;
+      c.infl *= 1 - S.st * (0.9 - 0.4 * a2);
+      c.dz = S.st * ((a2 * a2 - 0.4) * 1.7 + hv * 0.25);
+      c.y -= S.st * (0.3 + (1 - a2) * 0.7 + hv * 0.22);
+    }
     return c;
   }
   const skinY = (c, xc, top) => {
@@ -218,7 +227,7 @@ export function createCanopy(cols) {
     const z = (NOSE - xc) * CHORD * c.taper + c.brake * q2 * 0.3;
     y -= c.brake * q2 * 1.05;                                                  // the brake lines pull the tail down
     if (S.k > 0) y += S.k * 0.1 * (Math.sin(c.u * 37 + xc * 11) + Math.sin(c.u * 71 - xc * 23));     // lying on the ground: creased
-    let px = c.x + c.nx * y + c.fx * z, py = c.y + c.ny * y + c.fy * z, pz = c.nz * y + c.fz * z;
+    let px = c.x + c.nx * y + c.fx * z, py = c.y + c.ny * y + c.fy * z, pz = c.nz * y + c.fz * z + c.dz;
     if (S.unf < 1) {
       // fresh out of the bag: a streamer hanging from the bridle
       const d = Math.min(1.2, Math.hypot(c.xs * 2, (xc - 0.4) * 1.4)), b = S.bs;
@@ -238,7 +247,7 @@ export function createCanopy(cols) {
 
   // o: { t: seconds since the pull, time, brakeL, brakeR (0..1), swingX, swingZ (lean of the line axis: back / to the right),
   //      settle (0 flying .. 1 lying behind the pilot), drop (lean when it lies there), yaw (if the rig does not carry the heading),
-  //      hands: [right, left] in the frame of the rig }
+  //      hands: [right, left] in the frame of the rig, stall (0 flying .. 1 collapsed in a full stall) }
   canopy.userData.update = o => {
     const t = o.t, k = o.settle || 0, drop = o.drop ?? -1.9;
     S.t = t; S.time = o.time; S.k = k;
@@ -246,11 +255,12 @@ export function createCanopy(cols) {
     S.H = lerp(1.3, H, ext); S.bs = lerp(0.4, 1, ext);
     S.unf = smooth(0.38, 0.95, t);
     const down = smooth(1.0, 2.2, t);                                          // the slider comes down, the wing spreads
-    S.slider = 1 - down; S.spread = lerp(0.2, 1, down);
+    S.st = (o.stall || 0) * (1 - k);
+    S.slider = 1 - down; S.spread = lerp(0.2, 1, down) * (1 - 0.42 * S.st);
     const stow = (1 - smooth(2.4, 2.9, t)) * 0.45;                             // brakes set until the pilot has the toggles
     S.brakeL = lerp(Math.max(o.brakeL || 0, stow), 0.25, k); S.brakeR = lerp(Math.max(o.brakeR || 0, stow), 0.25, k);
-    S.flap = lerp(1, 0.12, k); S.breath = t > 2.5 ? 0.02 * (1 - k) : 0;
-    S.pitch = lerp(TRIM, -drop, k);
+    S.flap = lerp(1 + 0.8 * S.st, 0.12, k); S.breath = t > 2.5 ? 0.02 * (1 - k) : 0;
+    S.pitch = lerp(TRIM - 0.5 * S.st, -drop, k);                               // stalled, the nose points up
     canopy.rotation.set(lerp(o.swingX || 0, drop, k), o.yaw || 0, (o.swingZ || 0) * (1 - k));
 
     // skins and ribs
@@ -331,6 +341,7 @@ export function createCanopy(cols) {
     column(C, 0.5); place(_top, C, 0.45, skinY(C, 0.45, true));
     const trail = smooth(0.5, 1.7, t);
     _pc.set(Math.sin(S.time * 13) * 0.22 * trail, lerp(3.6, 1.2 + Math.sin(S.time * 17) * 0.2, trail), lerp(0, -4.9, trail));
+    if (S.st > 0) _pc.lerp(_d.set(Math.sin(S.time * 9) * 0.5, 4.5, -0.9), S.st);          // stalled: the air comes from below, it stands above the wing
     _pc.lerp(_d.set(0.4, 2.7, -0.6), k).add(_top);
     seg(_top, _pc, BRIDLE);
     _dir.copy(_pc).sub(_top).normalize();
