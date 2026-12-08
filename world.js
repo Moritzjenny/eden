@@ -12,6 +12,7 @@ import { createHeli } from './heli.js';
 // exit / lz: a named spot of the map's meta.json or [x, z]; turn: board heading relative to the line to the
 // landing field; ledge: length of a rock spur built out from the slope where the mountain has no wall to jump off;
 // heli: instead of an exit on the mountain, a helicopter flying a round ([x, altitude, z], closed) over the named summits
+// (or, with hover: [x, altitude, z, heading], one that stands in the air at one place)
 export const MAPS = {
   jungfrau: {
     title: 'JUNGFRAU · LAUTERBRUNNEN', short: 'Jungfrau', data: 'data/jungfrau/', exit: 'jungfrau', lz: 'lz_tal', turn: -0.35, ledge: 0,
@@ -46,6 +47,17 @@ export const MAPS = {
     go: 'Sputnik → The Crack → Walensee',
     info: ['🏔️ Absprung am «Sputnik» auf dem Hinterrugg (2285 m)', '🤘 «The Crack»: der hellblauen Lichtsäule nach, an der Kante steil andrücken, rein in die Schlucht', '🪂 Landung auf der Wiese am See oder, wie die Basejumper, auf dem Sennhof (Lichtsäulen)', '💦 Tief über dem See: unter 3 m taucht ein Fuss ein'],
   },
+  dixence: {
+    title: 'GRANDE DIXENCE · LAC DES DIX', short: 'Dixence', data: 'data/dixence/', lz: [60, -1480], lzName: 'Landewiese',
+    // the machine stands over the lake, its nose to the dam: steep down to the water, touch it, and up over the wall
+    heli: { hover: [-185, 3300, 1500, 3.058], name: 'Lac des Dix' },
+    treeLine: 2250, leafy: 0.08, houses: 'chalet',
+    suit: { CD0: 0.10, k: 0.193, G0: -0.29 },
+    goLabel: 'Einsteigen', go: 'Stausee-Challenge: See berühren → über die Mauer',
+    info: ['🚁 Der Heli schwebt 980 m über dem Lac des Dix, die Nase zur Grande Dixence (285 m – die höchste Gewichtsstaumauer der Welt)',
+      '💦 Stausee-Challenge: steil hinunter, mit dem Fuss den See berühren, dann hochziehen und über die Mauerkrone – 44 m über dem Wasser. Je schneller am Wasser, desto höher kommst du',
+      '🪂 Hinter der Krone 285 m die Mauer hinab ins Val des Dix, Landung auf der Wiese (Lichtsäule)'],
+  },
 };
 export const MAP_ID = (() => {
   let q = null, s = null;
@@ -79,7 +91,11 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
   W.slopeAt = (x, z) => Math.hypot(groundH(x + 3, z) - groundH(x - 3, z), groundH(x, z + 3) - groundH(x, z - 3)) / 6;
 
   // the fine elevation around the exit and the landing field has to be there before anybody stands on it
-  const heli = W.heli = MAP.heli ? createHeli(scene, MAP.heli) : null;
+  const hv = MAP.heli && MAP.heli.hover;
+  { let q = null; try { q = new URLSearchParams(location.search).get('hover'); } catch (e) {} if (hv && q) q.split(',').forEach((v, i) => { hv[i] = +v; }); }      // (for trying other places)
+  const heli = W.heli = !MAP.heli ? null : createHeli(scene, !hv ? MAP.heli :
+    { speed: 60, lead: 1, path: [0, 1, 2, 3].map(i => [hv[0] + Math.sin(i * Math.PI / 2) * 400, hv[1], hv[2] + 400 - Math.cos(i * Math.PI / 2) * 400]), peaks: [[MAP.heli.name, hv[0], hv[2]]] });
+  if (hv) heli.place(hv[0], hv[1], hv[2], hv[3]);
   const [ex, ez] = heli ? [heli.group.position.x, heli.group.position.z] : S[MAP.exit] || MAP.exit, [lx, lz] = S[MAP.lz] || MAP.lz;
   let asked = 0;
   await until(() => { asked++; const a = T.requestAround(ex, ez, heli ? 500 : 1500), b = T.requestAround(lx, lz, 450); onProgress(Math.min(0.95, 0.6 + asked * 0.01)); return a && b; });
@@ -179,6 +195,44 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     W.crack = { x: mx, z: mz, y: groundH(mx, mz), fx: Math.sin(th), fz: Math.cos(th), name: MAP.crackName || 'The Crack', beam: lightColumn(mx, mz, new THREE.Color(0.45, 0.85, 1.0), 4, 360) };
   }
 
+  // ---------------- the reservoir and its dam ----------------
+  // the crest of the dam as a line, its height, the water below it; a pale column of light stands in the lake where the
+  // water is best touched: close enough to the wall to carry the speed up over it
+  if (T.meta.reservoir) {
+    const R = T.meta.reservoir, crest = R.dam.map(k => S[k]), lk = lakes[0];
+    const a = crest[1], b = crest[crest.length - 1], L = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    let nx = -(b[1] - a[1]) / L, nz = (b[0] - a[0]) / L;                                  // across the crest, towards the lake
+    if ((lk.x - a[0]) * nx + (lk.z - a[1]) * nz < 0) { nx = -nx; nz = -nz; }
+    const mx = (crest[2][0] + crest[3][0]) / 2, mz = (crest[2][1] + crest[3][1]) / 2;
+    await until(() => T.requestAround(mx, mz, 700));
+    let top = -1e9;
+    for (let i = 0; i < crest.length - 1; i++) for (let t = 0; t <= 1; t += 0.02) top = Math.max(top, groundH(crest[i][0] + (crest[i + 1][0] - crest[i][0]) * t, crest[i][1] + (crest[i + 1][1] - crest[i][1]) * t));
+    const tx = mx + nx * 260, tz = mz + nz * 260;
+    W.dam = { crest, top, y: R.y, x: mx, z: mz, nx, nz, name: 'Staumauer',
+      touch: { x: tx, z: tz, name: 'See berühren', beam: lightColumn(tx, tz, new THREE.Color(0.5, 0.9, 1.0), 5, 300) },
+      // metres to the crest (seen from above)
+      dist(x, z) {
+        let d = 1e9;
+        for (let i = 0; i < crest.length - 1; i++) {
+          const ax = crest[i][0], az = crest[i][1], ux = crest[i + 1][0] - ax, uz = crest[i + 1][1] - az;
+          const t = Math.min(1, Math.max(0, ((x - ax) * ux + (z - az) * uz) / (ux * ux + uz * uz)));
+          d = Math.min(d, Math.hypot(x - ax - ux * t, z - az - uz * t));
+        }
+        return d;
+      },
+      // did the way from (x0, z0) to (x1, z1) cross the crest, coming from the lake? (off: the line that many metres behind it)
+      crossed(x0, z0, x1, z1, off = 0) {
+        if ((x1 - x0) * nx + (z1 - z0) * nz >= 0) return false;
+        for (let i = 0; i < crest.length - 1; i++) {
+          const ax = crest[i][0] - nx * off, az = crest[i][1] - nz * off, ux = crest[i + 1][0] - ax, uz = crest[i + 1][1] - az, vx = x1 - x0, vz = z1 - z0, den = ux * vz - uz * vx;
+          if (Math.abs(den) < 1e-9) continue;
+          const t = ((x0 - ax) * vz - (z0 - az) * vx) / den, q = ((x0 - ax) * uz - (z0 - az) * ux) / den;
+          if (t >= 0 && t <= 1 && q >= 0 && q <= 1) return true;
+        }
+        return false;
+      } };
+  }
+
   // a faint column of light marks a place from far away
   function lightColumn(x, z, color, r = 7, h = 520) {
     const beam = new THREE.Mesh(new THREE.CylinderGeometry(r, r, h, 20, 1, true), new THREE.ShaderMaterial({
@@ -219,6 +273,7 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
       f.beam.material.uniforms.uA.value = 0.34 * Math.min(1, Math.max(0, (d - 140) / 900));   // gone when you are on final
       f.sock.rotation.y = 0.6 + Math.sin(time * 0.7) * 0.25;
     }
+    if (W.dam) { const t = W.dam.touch, d = Math.hypot(camera.position.x - t.x, camera.position.z - t.z); t.beam.material.uniforms.uA.value = (t.off ? 0 : 0.5) * Math.min(1, Math.max(0, (d - 90) / 400)); }
     if (W.crack) { const d = Math.hypot(camera.position.x - W.crack.x, camera.position.z - W.crack.z); W.crack.beam.material.uniforms.uA.value = 0.42 * Math.min(1, Math.max(0, (d - 120) / 500)); }
     T.setTime(time);
     if (heli) heli.spin(dt);

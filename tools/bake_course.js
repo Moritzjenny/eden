@@ -73,7 +73,7 @@ const TYPES = { '.js': 'text/javascript', '.png': 'image/png', '.html': 'text/ht
   const e = info.exit, st = [e.x, e.y - 10, e.z, e.h];
   const line = (name, c, extra = {}) => {
     const k = C.speeds.filter(V => V <= (c.vmax || 999)).length;
-    return Object.assign({ name, start: st, slopes: info.slopes.slice(0, k), speeds: C.speeds.slice(0, k), end: Object.assign({ cone: 1, x: info.TX, z: info.TZ, ylz: info.yLZ, tol: 2 }, c.end) }, c.dp, extra);
+    return Object.assign({ name, start: st, slopes: info.slopes.slice(0, k), speeds: C.speeds.slice(0, k), end: Object.assign({ cone: 1, x: info.TX, z: info.TZ, ylz: info.yLZ, tol: 2 }, c.end, c.end.c ? { k: info.TBG * c.end.c } : {}) }, c.dp, extra);
   };
   const cfg = { grid: C.grid || 60, box: C.box, prof: 0, lines: [line('Parcours', C.ring, { stamp: 0, legs: C.ring.legs }), ...C.bots.map(q => line(q.name, q, { legs: q.legs }))] };
   for (const L of cfg.lines) if (!L.legs) delete L.legs;
@@ -109,13 +109,15 @@ const TYPES = { '.js': 'text/javascript', '.png': 'image/png', '.html': 'text/ht
       const aim = c.land || [0, 0];
       const r = fl.hit ? null : PL.land(fl, PL.TX + aim[0], PL.TZ + aim[1], c.margin ?? 20, o);
       console.log(L.name, 'suit', r1(e.t) + ' s', Math.round(e.s) + ' m', fl.hit ? `HIT ${fl.hit} at ${Math.round(e.x)} ${Math.round(e.y)} ${Math.round(e.z)} leg ${e.leg} V ${Math.round(e.V * 3.6)}` : 'ok', 'minClr', r1(low), 'near', Math.round(near / n * 100) + '%', 'v', Math.round(vsum / n * 3.6), 'vmax', Math.round(vmax * 3.6),
-        r ? `| land ${r.landed} T ${r1(r.tdT)} open ${Math.round(r.openAgl)} m @${r1(r.tOpen)} canopy ${r1(r.tdT - r.tOpen)} s off ${r1(r.off)} fd ${r.fd} hit ${r.hit}` : '');
+        r ? `| land ${r.landed}${r.late ? ' LATE' : ''} T ${r1(r.tdT)} open ${Math.round(r.openAgl)} m at ${Math.round(r.openV * 3.6)} km/h @${r1(r.tOpen)} canopy ${r1(r.tdT - r.tOpen)} s off ${r1(r.off)} fd ${r.fd} hit ${r.hit}` : '');
       const F = r && r.landed ? r.S : S;
       out.view.push({ name: L.name, pts: F.filter((_, i) => i % 6 === 0).map(a => [Math.round(a.x), Math.round(a.z)]), dots: [] });
       if (!k) {
         // the rings: along the wingsuit part of the flight, up to where he flares
         const iF = r ? Math.round(r.tOpen * 30) - 45 : S.length - 1, Sr = (r ? r.S : S).slice(0, Math.max(60, iF));
-        const rings = PL.ringsAlong(Sr, { gap: c.gap || 4.5, first: c.first || 6.5, r: c.r || 12, rEnd: 16 });
+        // (marksAt: places a ring has to stand at, [x, z, radius]: where the flight passes nearest to them)
+        const marks = (c.marksAt || []).map(([x, z, r]) => { let bi = 0, bd = 1e9; Sr.forEach((a, i) => { const d = Math.hypot(a.x - x, a.z - z); if (d < bd) { bd = d; bi = i; } }); return { t: Sr[bi].t, r }; });
+        const rings = PL.ringsAlong(Sr, { gap: c.gap || 4.5, first: c.first || 6.5, r: c.r || 12, rEnd: 16, marks });
         out.rings = rings.map(q => [q.x, q.y, q.z, q.r, q.yaw]);
         out.ringT = r ? r1(r.tdT) : 0; out.ringInfo = rings.map(q => `${q.t}s ${q.agl}m r${q.r}${q.lift > 0.5 ? ' +' + q.lift : ''}`).join(' | ');
         out.view[0].dots = rings.map(q => [q.x, q.z]);

@@ -242,20 +242,24 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
   const WAT = watB && (() => {
     const cw = watB[0] | watB[1] << 8, ch = watB[2] | watB[3] << 8, fw = watB[4] | watB[5] << 8, fh = watB[6] | watB[7] << 8;
     const core = watB.subarray(8, 8 + cw * ch), farW = watB.subarray(8 + cw * ch, 8 + cw * ch + fw * fh);
-    const tex = (d, w, h) => {
-      const t = new THREE.DataTexture(d, w, h, THREE.RedFormat, THREE.UnsignedByteType);
+    // a reservoir drawn down brings the bed that has come out of its water along (the photo still shows the lake full)
+    const bed = meta.water.bed ? watB.subarray(8 + cw * ch + fw * fh, 8 + 2 * cw * ch + fw * fh) : null;
+    const tex = (d, w, h, g) => {
+      let fmt = THREE.RedFormat;
+      if (g) { const rg = new Uint8Array(w * h * 2); for (let i = 0; i < w * h; i++) { rg[2 * i] = d[i]; rg[2 * i + 1] = g[i]; } d = rg; fmt = THREE.RGFormat; }
+      const t = new THREE.DataTexture(d, w, h, fmt, THREE.UnsignedByteType);
       t.unpackAlignment = 1; t.wrapS = t.wrapT = THREE.ClampToEdgeWrapping; t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter; t.generateMipmaps = true; t.needsUpdate = true;
       return t;
     };
     // coarse grids of "there is water near here": most tiles have none and skip the water shading altogether
-    const any = (d, w, h, cell) => {
+    const any = (d, w, h, cell, b) => {
       const gw = Math.ceil(w / cell), gh = Math.ceil(h / cell), g = new Uint8Array(gw * gh);
-      for (let y = 0; y < h; y++) for (let x = 0, r = y * w, gr = ((y / cell) | 0) * gw; x < w; x++) if (d[r + x] > 112) g[gr + ((x / cell) | 0)] = 1;
+      for (let y = 0; y < h; y++) for (let x = 0, r = y * w, gr = ((y / cell) | 0) * gw; x < w; x++) if (d[r + x] > 112 || (b && b[r + x])) g[gr + ((x / cell) | 0)] = 1;
       return { g, gw, gh, cell };
     };
     const FS = meta.root.size * meta.root.n;
     return {
-      core: { d: core, w: cw, h: ch, x0: CX0, z0: CZ0, sx: NX * S15, sz: NY * S15, step: meta.water.stepC, tex: tex(core, cw, ch), any: any(core, cw, ch, 32) },
+      core: { d: core, w: cw, h: ch, x0: CX0, z0: CZ0, sx: NX * S15, sz: NY * S15, step: meta.water.stepC, tex: tex(core, cw, ch, bed), any: any(core, cw, ch, 32, bed) },
       far: { d: farW, w: fw, h: fh, x0: FX0, z0: FZ0, sx: FS, sz: FS, step: meta.water.stepF, tex: tex(farW, fw, fh), any: any(farW, fw, fh, 8) },
     };
   })();
@@ -279,6 +283,7 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
   // ---------------- material ----------------
   const ANISO = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   const SH = { uDetail: { value: detailTexture() }, uRipple: { value: WAT ? rippleTexture() : null }, uAmb: { value: 0.44 }, uSunK: { value: 0.66 }, uTime: { value: 0 },
+    uBed: { value: new THREE.Vector2(meta.reservoir ? meta.reservoir.y0 : -1e5, meta.reservoir ? meta.reservoir.y : -1e5) },
     uSun: { value: new THREE.Vector3(0.38, 0.76, 0.52) }, uSkyZ: { value: new THREE.Color('#2c6ac6') }, uSkyH: { value: new THREE.Color('#bcd3e8') }, uSunCol: { value: new THREE.Color('#fff0d6') } };
   function makeMat() {
     const m = new THREE.MeshLambertMaterial();
@@ -291,7 +296,7 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
         .replace('#include <common>', '#include <common>\nuniform vec4 uUvT; varying vec3 vWPos; varying vec3 vWN;')
         .replace('#include <uv_vertex>', '#include <uv_vertex>\n  vMapUv = uv * uUvT.xy + uUvT.zw; vWPos = position; vWN = normal;');
       sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nuniform sampler2D uDetail, uWater, uRipple; uniform float uAmb, uSunK, uWaterK, uTime; uniform vec4 uWaterT; uniform vec3 uSun, uSkyZ, uSkyH, uSunCol; varying vec3 vWPos; varying vec3 vWN;')
+        .replace('#include <common>', '#include <common>\nuniform sampler2D uDetail, uWater, uRipple; uniform float uAmb, uSunK, uWaterK, uTime; uniform vec4 uWaterT; uniform vec2 uBed; uniform vec3 uSun, uSkyZ, uSkyH, uSunCol; varying vec3 vWPos; varying vec3 vWN;')
         .replace('#include <map_fragment>', `
           vec3 nW = normalize(vWN);
           vec3 col = texture2D(map, vMapUv).rgb;
@@ -328,9 +333,23 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
           // water: how far into it this point lies (the field), where the ground is level enough to hold it
           float wsd = 0.0, wat = 0.0;
           if (uWaterK > 0.0) {
-            wsd = (texture2D(uWater, vWPos.xz * uWaterT.xy + uWaterT.zw).r - 0.50196) * uWaterK;
+            vec4 wf = texture2D(uWater, vWPos.xz * uWaterT.xy + uWaterT.zw);
+            wsd = (wf.r - 0.50196) * uWaterK;
             float aa = 0.45 + dist * 0.0016;
             wat = smoothstep(-aa, aa, wsd) * smoothstep(0.82, 0.94, nW.y);
+            // a reservoir drawn down: the bed that has come out of the water is pale silt and scree with the lines the
+            // falling level left; the wall of the dam on the lake's side is concrete, streaked by the water
+            float bed = smoothstep(0.3, 0.7, wf.g) * smoothstep(uBed.x + 0.8, uBed.x - 1.5, vWPos.y) * (1.0 - wat);
+            if (bed > 0.0) {
+              float up = vWPos.y - uBed.y;
+              float n1 = texture2D(uDetail, vWPos.xz * 0.0127).g, n2 = texture2D(uDetail, vWPos.xz * 0.097).r;
+              float lines = 0.5 + 0.5 * sin(vWPos.y * 1.7 + n1 * 4.0);
+              vec3 silt = vec3(0.60, 0.565, 0.50) * (0.66 + 0.4 * n1 + 0.2 * n2) * (0.9 + 0.1 * lines);
+              silt *= mix(vec3(0.66, 0.67, 0.68), vec3(1.0), smoothstep(0.5, 7.0, up));           // still wet by the water
+              float streak = texture2D(uDetail, vec2((vWPos.x + vWPos.z * 0.3) * 0.21, vWPos.y * 0.012)).g;
+              vec3 conc = vec3(0.64, 0.63, 0.60) * (0.74 + 0.34 * streak) * mix(0.72, 1.0, smoothstep(1.0, 16.0, up));
+              col = mix(col, mix(silt, conc, smoothstep(0.6, 0.35, nW.y)), bed);
+            }
           }
           col *= 1.0 + grain * (1.0 - steep) * (1.0 - 0.75 * snow) * (1.0 - wat);
           diffuseColor.rgb *= col;`)

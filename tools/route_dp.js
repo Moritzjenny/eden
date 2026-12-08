@@ -62,9 +62,11 @@ function search(L) {
     // rl is how far beyond the field the canopy (2.85:1, opened ~12 m lower) would still carry from here
     const de = Math.hypot(ci - ei, cj - ej) * g;
     if (E.cone) {
-      const rl = (y - E.ylz - 12) * 2.85 - (de - 40);
-      if (rl < E.rl0) continue;
-      if (rl <= E.rl1 && de >= E.dmin && de <= E.dmax) {
+      // (a racer's cone, E.k: he comes in low, h0 above the field where he pulls, and no higher further out than his suit needs to get there)
+      let ok;
+      if (E.k) { const lo = E.h0 + Math.max(0, de - 90) * E.k; if (y - E.ylz < lo) continue; ok = y - E.ylz <= lo + (E.band || 40); }
+      else { const rl = (y - E.ylz - 12) * 2.85 - (de - 40); if (rl < E.rl0) continue; ok = rl <= E.rl1; }
+      if (ok && de >= E.dmin && de <= E.dmax) {
         const kb = headOf(Math.atan2(E.x - (X0 + ci * g), E.z - (Z0 + cj * g))), dk = Math.abs(((k - kb + 24) & 15) - 8);
         if (dk <= (E.tol ?? 2)) { if (r > bestR) { bestR = r; best = s; } continue; }
       }

@@ -2,7 +2,7 @@ import * as THREE from './vendor/three.module.min.js';
 import { createPost } from './post.js';
 import { createFlier, STAND_Y, SHOULDER_Y } from './flier.js';
 import { createCanopy } from './canopy.js';
-import { loadCourse, createRings, createRivals, TARGET_R } from './course.js';
+import { loadCourse, createRings, createRivals, packTrack, unpack, TARGET_R } from './course.js';
 import { createSpray } from './spray.js';
 import { clamp, lerp, smooth, wrapAngle } from './util.js';
 import { aeroStep, G, AERO } from './aero.js';
@@ -187,7 +187,9 @@ camera.userData.flag = W.startFlag;
 // free flight, the parcours (rings) or the race (three rivals); the last two come baked with the map (course.js)
 let MODE = 'free', COURSE = null, RINGS = null, RIVALS = null;
 // in the parcours and the race a helicopter does not fly its round: it hovers where the course starts
-const hover = () => (MODE !== 'free' && COURSE && COURSE.hover) || null;
+// (on a map whose machine has no round it hovers always, over the same place)
+const HOVER = (MAP.heli && MAP.heli.hover) || null;
+const hover = () => HOVER || (MODE !== 'free' && COURSE && COURSE.hover) || null;
 
 // ---------------- the flier ----------------
 const SUIT = '#f4f1ea', WING = '#ff3f8e';
@@ -359,10 +361,14 @@ const CRASH_T = 3.4;               // seconds the pilot tumbles before the resul
 const BEST = { free: 0, rings: 0, race: 0 };
 const BEST_KEY = { free: 'wingsuit-best-' + (MAP.best || MAP_ID), rings: 'wingsuit-best-' + MAP_ID + '-rings', race: 'wingsuit-best-' + MAP_ID + '-race' };
 try { for (const k in BEST) BEST[k] = +localStorage.getItem(BEST_KEY[k]) || 0; } catch (e) {}
-const showBest = () => { $('best').textContent = [['Rekord', BEST.free], ['Parcours', BEST.rings], ['Rennen', BEST.race]].filter(a => a[1]).map(a => a[0] + ': ' + a[1].toLocaleString('de-CH')).join(' · '); };
+const showBest = () => {
+  let dam = 0; try { dam = W.dam ? +localStorage.getItem('wingsuit-dam-' + MAP_ID) || 0 : 0; } catch (e) {}
+  $('best').textContent = [['Rekord', BEST.free], ['Parcours', BEST.rings], ['Rennen', BEST.race]].filter(a => a[1]).map(a => a[0] + ': ' + a[1].toLocaleString('de-CH')).concat(dam ? ['🏆 Staumauer ×' + dam] : []).join(' · ');
+};
 // the race: the place right now (and the one it may be changing to), the clock the rivals fly by, the result
 const RS = { place: 0, cand: 0, candT: 0, t: 0, time: 0, pen: 0, miss: 0, final: 0, dnf: false, done: false };
 const PLACE_BONUS = [3000, 2000, 1200, 600], LZ_Y = groundH(TX, TZ);
+let GHOST = null;                 // the player's best race so far, flying along (see setGhost)
 showBest();
 
 const hud = $('hud'), toastEl = $('toast'), hintEl = $('hint'), chuteBtn = $('chute'), vign = $('vignette');
@@ -372,17 +378,20 @@ function hint(text) { if (text) { hintEl.textContent = text; hintEl.classList.ad
 // what happened under the canopy (a full stall, a spiral dive), for the replay; the canopy needs this long to open
 const CAN_EV = [], OPEN_T = 2.4;
 // the machine on its round, or in its hover at the start of a course
-function heliPose(lean = 0) { const hv = state !== 'menu' && hover(); if (hv) HELI.place(hv[0], hv[1], hv[2], hv[3]); else HELI.set(rideS, rideV, lean); W.syncExit(); }
+function heliPose(lean = 0) { const hv = (HOVER || state !== 'menu') && hover(); if (hv) HELI.place(hv[0], hv[1], hv[2], hv[3]); else HELI.set(rideS, rideV, lean); W.syncExit(); }
 function resetPlayer() {
   Object.assign(P, { armed: false, apFlare: false, apIn: false, stall: false, cl: 0.5, gam: 0, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
     score: 0, prox: 0, proxScore: 0, mult: 1, highT: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '', pin: 0, slideBonus: 0,
     steer: 0, vSteer: 0, flail: 0, rollIn: 0, settle: 0, drop: -1.9, ended: false,
     wt: 0, wd: 0, wk: 0, wet: false, wetOff: -9, wetEv: null, wetHiss: 0, water: 0,
     cst: 0, cstT: 0, cs: 0, sto: 0, cb: 0, cbv: 0, front: 0, tog: 0, bu: 0, ct: 0, lift: G, inSpiral: false, omega: 0, gload: 1, flapT: 0, camH: undefined,
-    ringPts: 0, ringsEnd: false, raceBonus: 0 });
+    ringPts: 0, ringsEnd: false, raceBonus: 0, ghostBonus: 0, dam: 0, damH: 999, damV: 0 });
+  if (W.dam) W.dam.touch.off = false;
   if (RINGS) { RINGS.reset(); RINGS.show(MODE === 'rings'); }
+  if (RS.newGhost) { setGhost(RS.newGhost); RS.newGhost = null; }
+  if (GHOST) GHOST.i = 0;
   if (RIVALS) RIVALS.show(MODE === 'race');
-  Object.assign(RS, { place: 0, cand: 0, candT: 0, t: 0, time: 0, pen: 0, miss: 0, final: 0, dnf: false, done: false });
+  Object.assign(RS, { place: 0, cand: 0, candT: 0, t: 0, time: 0, pen: 0, miss: 0, final: 0, dnf: false, done: false, rem: 1e9, gap: 0, best: false, old: 0 });
   CAN_EV.length = 0;
   spray.clear();
   Object.assign(SW, { x: 0, vx: 0, z: 0, vz: 0, bx: -Math.PI / 2, bvx: 0, bz: 0, bvz: 0 });
@@ -435,6 +444,7 @@ $('goRings').addEventListener('click', () => startMode('rings'));
 $('goRace').addEventListener('click', () => startMode('race'));
 loadCourse(MAP.data + 'course.json').then(c => {
   COURSE = c; RINGS = createRings(scene, c.rings); RIVALS = createRivals(scene, c.bots, { heli: HELI, groundH });
+  try { setGhost(JSON.parse(localStorage.getItem(GHOST_KEY))); } catch (e) {}
   $('goRings').disabled = $('goRace').disabled = false;
   $('goRings').querySelector('small').textContent = c.rings.length + ' Ringe am Fels';
   const m = params.get('mode');
@@ -542,6 +552,7 @@ function raceStep(dt) {
   const mine = raceRem(P.pos.x, P.pos.y, P.pos.z, state === 'canopy');
   let place = 1;
   for (let k = 0; k < RIVALS.n; k++) { const a = RIVALS.at(k, P.flightT, _ra); if (a.landed || raceRem(a.x, a.y, a.z, a.canopy) < mine) place++; }
+  if (GHOST) RS.gap = ghostGap(mine);
   if (!RS.place || P.flightT < 8) { RS.place = place; return; }
   if (place === RS.place) { RS.candT = 0; return; }
   if (place !== RS.cand) { RS.cand = place; RS.candT = 0; }
@@ -550,6 +561,26 @@ function raceStep(dt) {
   if (place < RS.place) { toast(`ÜBERHOLT! Platz ${place}`); sfx.ding(); } else toast(`Überholt – Platz ${place}`);
   RS.place = place; RS.candT = 0;
 }
+// ---- the ghost: the player's best race on this map flies along in the next ones (it is kept in the browser). It takes no
+// place; the gap to it is shown on the way: how much sooner or later than the ghost he is as near to the field as now
+const GHOST_KEY = 'wingsuit-ghost-' + MAP_ID, ghostSig = () => [COURSE.start.x, COURSE.start.y, COURSE.start.z].map(Math.round).join(',');
+function setGhost(g) {
+  GHOST = null;
+  if (g && g.track && g.sig === ghostSig()) {
+    const S = unpack(g.track), rem = new Float32Array(S.n);
+    for (let i = 0, m = 1e9; i < S.n; i++) { m = Math.min(m, raceRem(S.x[i], S.y[i], S.z[i], S.open >= 0 && i >= S.open)); rem[i] = m; }
+    GHOST = { F: g.F, T: g.T, S, rem, i: 0 };
+  }
+  RIVALS.setGhost(GHOST && { T: GHOST.F, Td: GHOST.T, S: GHOST.S });
+  $('goRace').querySelector('small').textContent = GHOST ? `3 Gegner + dein Geist 👻 ${GHOST.F.toFixed(1)} s` : 'gegen 3 Gegner';
+}
+// seconds behind the ghost (< 0: ahead of it)
+function ghostGap(mine) {
+  const g = GHOST;
+  RS.rem = Math.min(RS.rem, mine);
+  while (g.i < g.S.n - 1 && g.rem[g.i] > RS.rem) g.i++;
+  return P.flightT - g.i * g.S.dt;
+}
 // touchdown (or the end of the flight): the time, the penalty for landing beside the circle, the place
 function raceFinish(landed) {
   if (RS.done) return;
@@ -557,10 +588,17 @@ function raceFinish(landed) {
   RS.dnf = !landed || RS.miss > 150; RS.pen = RS.dnf ? 0 : Math.max(0, RS.miss - TARGET_R) / 5; RS.final = RS.time + RS.pen;
   RS.place = RS.dnf ? COURSE.bots.length + 1 : 1 + COURSE.bots.filter(b => b.T < RS.final).length;
   P.raceBonus = RS.dnf ? 0 : PLACE_BONUS[RS.place - 1] || 0;
+  // faster than ever before: this flight is the ghost from the next race on
+  RS.old = GHOST ? GHOST.F : 0; RS.best = !RS.dnf && (!GHOST || RS.final < GHOST.F);
+  if (RS.best && REC.length > 20) {
+    RS.newGhost = { v: 1, sig: ghostSig(), F: +RS.final.toFixed(2), T: +RS.time.toFixed(2), track: packTrack(REC) };
+    try { localStorage.setItem(GHOST_KEY, JSON.stringify(RS.newGhost)); } catch (e) {}
+    if (RS.old) P.ghostBonus = 1000;
+  }
 }
 
 function totalScore() {
-  return Math.round(P.dist / 2 + P.proxScore + P.knapp + P.water + P.flare + P.open + P.land + P.target + P.slideBonus + P.ringPts + P.raceBonus);
+  return Math.round(P.dist / 2 + P.proxScore + P.knapp + P.water + P.flare + P.open + P.land + P.target + P.slideBonus + P.ringPts + P.raceBonus + P.ghostBonus);
 }
 
 function showEnd(landed) {
@@ -577,9 +615,12 @@ function showEnd(landed) {
   if (MODE === 'race') {
     const L = COURSE.bots.map(b => ({ n: b.name, T: b.T, c: b.tint }));
     if (!RS.dnf) L.push({ n: 'Du', T: RS.final, me: true });
+    if (RS.old) L.push({ n: '👻 Dein Geist', T: RS.old, c: '#cfd9e6', ghost: true });           // (takes no place)
     L.sort((a, b) => a.T - b.T);
     if (RS.dnf) L.push({ n: 'Du', T: null, me: true });
-    raceRows = L.map((e, i) => `<div class="row${e.me ? ' me' : ''}"><span>${i + 1}. <b style="color:${e.c || '#fff'}">${e.n}</b></span><span>${e.T === null ? '–' : e.T.toFixed(1) + ' s'}</span></div>`).join('')
+    let pl = 0;
+    raceRows = L.map(e => `<div class="row${e.me ? ' me' : ''}"${e.ghost ? ' style="opacity:.75"' : ''}><span>${e.ghost ? '' : ++pl + '. '}<b style="color:${e.c || '#fff'}">${e.n}</b></span><span>${e.T === null ? '–' : e.T.toFixed(1) + ' s'}</span></div>`).join('')
+      + (RS.best ? row(RS.old ? `👻 Neue Bestzeit! ${(RS.old - RS.final).toFixed(1)} s schneller als dein Geist` : '👻 Bestzeit gespeichert: dein Geist fliegt ab jetzt mit', RS.old ? '+1000' : '') : '')
       + (RS.pen > 0.05 ? row(`Zeitstrafe (${Math.round(RS.miss)} m neben dem Kreis)`, '+' + RS.pen.toFixed(1) + ' s') : '') + '<div class="row sep"></div>';
   }
   const drop = `${Math.round(P.exitY - P.pos.y).toLocaleString('de-CH')} m`;
@@ -594,6 +635,7 @@ function showEnd(landed) {
     row('Proximity', Math.round(P.proxScore)),
     row('Knapp vorbei', Math.round(P.knapp)),
     P.water ? row('Fuss im Wasser 💦', Math.round(P.water)) : '',
+    W.dam && MODE === 'free' ? row('Stausee-Challenge', P.dam === 2 ? `🏆 ${Math.round(P.damH)} m über der Krone` : P.dam === 1 ? 'Mauer nicht geschafft' : 'See nicht berührt') : '',
     P.slideBonus ? row('Bauchlandung', P.slideBonus) : '',
     row('Flare', P.flare),
     row('Öffnungshöhe', P.open ? '+' + P.open : '0'),
@@ -603,6 +645,7 @@ function showEnd(landed) {
   ].join('') : [
     MODE === 'rings' ? row('Ringe', `${RINGS.hits}/${RINGS.n}`) : '',
     row('Ursache', P.cause),
+    W.dam && MODE === 'free' ? row('Stausee-Challenge', P.dam === 2 ? `🏆 ${Math.round(P.damH)} m über der Krone` : P.dam === 1 ? `See berührt mit ${Math.round(P.damV * 3.6)} km/h – Mauer nicht geschafft` : 'See nicht berührt') : '',
     row('Flugzeit', P.flightT.toFixed(1) + ' s'),
     row('Höhenmeter', drop),
     row('Strecke', Math.round(P.dist) + ' m'),
@@ -843,6 +886,23 @@ function step(dt) {
     P.water += dt * 900 * P.wd;
     P.wetHiss -= dt; if (P.wetHiss <= 0) { P.wetHiss = 0.1; sfx.hiss(P.wd); }
   } else if (P.wet) { P.wet = false; P.wetOff = P.flightT; }
+  // the reservoir: a foot in its water, then up and over the crest of the dam (0: not yet, 1: touched, 2: over, -1: over it dry)
+  const DAM = W.dam;
+  if (DAM && state === 'fly') {
+    if (P.wd > 0 && P.dam === 0 && Math.abs(g - DAM.y) < 2) {
+      P.dam = 1; P.damV = P.V; DAM.touch.off = true;
+      toast('SEE BERÜHRT! ⬆ JETZT ÜBER DIE MAUER');
+    }
+    // over it is who has the crest behind him and is still flying; how close he came to it is measured on the way
+    if ((P.dam === 0 || P.dam === 1) && DAM.dist(P.pos.x, P.pos.z) < 14) P.damH = Math.min(P.damH, agl);
+    if ((P.dam === 0 || P.dam === 1) && DAM.crossed(prevX, prevZ, P.pos.x, P.pos.z, 26)) {
+      if (P.dam === 1) {
+        P.dam = 2; bonus(5000, 'ÜBER DIE STAUMAUER! 🏆'); sfx.ding(); shake = Math.max(shake, 0.8);
+        if (P.damH < 10) bonus(1500, 'HAARSCHARF ÜBER DIE KRONE!');
+        try { localStorage.setItem('wingsuit-dam-' + MAP_ID, (+localStorage.getItem('wingsuit-dam-' + MAP_ID) || 0) + 1); } catch (e) {}
+      } else { P.dam = -1; DAM.touch.off = true; if (MODE === 'free') toast('Ohne See-Berührung zählt die Mauer nicht'); }
+    }
+  }
   if (state === 'fly' || state === 'canopy') recordSample(agl);
 
   // obstacles
@@ -924,7 +984,7 @@ function step(dt) {
         chuteBtn.style.display = 'none'; hint(''); toast('BAUCHLANDUNG!'); sfx.land(); shake = 0.6;
         return;
       }
-      return crash(overWater ? W.waterName(P.pos.x, P.pos.z) : 'Boden');
+      return crash(overWater ? W.waterName(P.pos.x, P.pos.z) : DAM && DAM.dist(P.pos.x, P.pos.z) < 30 ? 'Staumauer' : 'Boden');
     }
     if (hitOb) return crash(hitOb.kind, hitOb);
     if (hitBox) return crash(hitBox.kind, null, true);
@@ -950,6 +1010,7 @@ function step(dt) {
     chuteBtn.classList.toggle('urgent', late && P.V * 3.6 < 130);
     if (P.stall && !late) hint('⚠️ STRÖMUNGSABRISS – nicht ziehen!');
     else if (late && agl < 320) hint('⬇️ Jetzt hochziehen (Flare), dann 🪂');
+    else if (DAM && P.dam === 1 && P.pos.y < DAM.top + 60) hint(P.pos.y < DAM.top + 3 ? '⬆️ Hochziehen – über die Mauerkrone!' : '✓ Hoch genug – über die Krone!');
     else if (overWater && agl < 30) hint(P.wd > 0 ? '💦 Fuss im Wasser!' : '💦 Noch tiefer: unter 3 m taucht der Fuss ein');
     else hint('');
     if (AUTO && P.apFinal && P.V * 3.6 < 148 && P.flightT > 5) deploy();
@@ -1153,15 +1214,18 @@ function updateHud(dt) {
   // before that, where there is one: to the mouth of the gorge, as long as it is still ahead and below
   const ring = MODE === 'rings' && RINGS && !RINGS.done && state !== 'ride' ? RINGS.rings[RINGS.next] : null;
   const ck = W.crack, toCrack = ck && MODE === 'free' && state === 'fly' && !gates[0].done && (ck.x - P.pos.x) * ck.fx + (ck.z - P.pos.z) * ck.fz > -40 && P.pos.y > ck.y + 20;
-  const nf = nearLZ(), lzf = ring || (toCrack ? ck : MODE !== 'race' && nf !== W.lzs[0] && Math.hypot(nf.x - P.pos.x, nf.z - P.pos.z) < 900 ? nf : W.lzs[0]);
+  // on the reservoir: to where the water is best touched, then to the dam, as long as it is still ahead
+  const dm = W.dam, toDam = dm && MODE === 'free' && state === 'fly' && (P.dam === 0 || P.dam === 1) && (P.pos.x - dm.x) * dm.nx + (P.pos.z - dm.z) * dm.nz > (P.dam ? 0 : 150) ? (P.dam ? dm : dm.touch) : null;
+  const nf = nearLZ(), lzf = ring || toDam || (toCrack ? ck : MODE !== 'race' && nf !== W.lzs[0] && Math.hypot(nf.x - P.pos.x, nf.z - P.pos.z) < 900 ? nf : W.lzs[0]);
   const dx = lzf.x - P.pos.x, dz = lzf.z - P.pos.z;
   const bearing = wrapAngle(Math.atan2(dx, dz) - P.h);
   navI.style.transform = `rotate(${-bearing}rad)`;
   const d = Math.hypot(dx, dz);
   const ds = d > 1000 ? (d / 1000).toFixed(1) + ' km' : Math.round(d) + ' m';
   if (ring) { const dy = Math.round(ring.y - P.pos.y); navS.textContent = `Ring ${RINGS.next + 1}/${RINGS.n} · ${ds} · ${dy > 6 ? '▲ ' + dy + ' m höher' : dy < -6 ? '▼ ' + -dy + ' m tiefer' : '● auf Höhe'}`; }
-  else if (state === 'ride' && hover()) navS.textContent = MODE === 'race' ? 'Rennen: zuerst im Landekreis gewinnt' : `Parcours: ${RINGS.n} Ringe · Landeplatz ${ds}`;
-  else if (MODE === 'race' && (state === 'fly' || state === 'canopy')) navS.textContent = `Platz ${RS.place || 1}/${RIVALS.n + 1} · ${lzf.name} ${ds}`;
+  else if (state === 'ride' && hover()) navS.textContent = MODE === 'race' ? 'Rennen: zuerst im Landekreis gewinnt' : MODE === 'rings' ? `Parcours: ${RINGS.n} Ringe · Landeplatz ${ds}` : W.dam ? 'Stausee-Challenge: See berühren → über die Mauer' : `Landeplatz ${ds}`;
+  else if (toDam) { const up = Math.round(dm.top + 3 - P.pos.y); navS.textContent = P.dam ? `Staumauer ${ds} · ${up > 0 ? '▲ noch ' + up + ' m' : '✓ ' + -up + ' m drüber'}` : `See berühren ${ds} · ${Math.round(P.pos.y - dm.y)} m über dem Wasser`; }
+  else if (MODE === 'race' && (state === 'fly' || state === 'canopy')) navS.textContent = `Platz ${RS.place || 1}/${RIVALS.n + 1}${GHOST && P.flightT > 6 && !RS.done ? ` · 👻 ${Math.abs(RS.gap) < 0.05 ? '±' : RS.gap > 0 ? '+' : '−'}${Math.abs(RS.gap).toFixed(1)} s` : ''} · ${lzf.name} ${ds}`;
   else if (state === 'ride') {
     const pk = HELI.next(rideS);
     navS.textContent = `Landeplatz ${ds} · ▲ ${pk.name} in ${Math.round(pk.d / HELI.speed)} s`;

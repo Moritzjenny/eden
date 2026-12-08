@@ -26,10 +26,19 @@ MAPS = {
         'spots': [('hinterrugg', 2741518, 1224192), ('chaeserrugg', 2742090, 1224380), ('sputnik', 2741443, 1224166),
                   ('sennhof', 2742062, 1221722), ('lz_see', 2741381, 1220744), ('walenstadt', 2742260, 1220900), ('amsee', 2741435, 1221337)],
     },
+    'dixence': {
+        'core': (2595, 1095, 2603, 1110), 'origin': (46.0806, 7.4039),          # the Grande Dixence dam
+        # the crest of the dam from the end of its western wing to the east abutment; Le Chargeur at its foot
+        'spots': [('dam0', 2596883, 1103202), ('dam1', 2596961, 1103256), ('dam2', 2597066, 1103258.5), ('dam3', 2597441, 1103203.5), ('dam4', 2597573, 1103200.5),
+                  ('chargeur', 2597450, 1103650), ('pralong', 2596700, 1106700)],
+        # the Lac des Dix as in spring, before the melt has filled it: 42 m below the crest (the elevation model has it full)
+        'reservoir': {'at': (2597006, 1100571), 'dam': ('dam0', 'dam1', 'dam2', 'dam3', 'dam4'), 'drop': 42, 'slope': 0.7},
+    },
 }
 MAP = os.environ.get('MAP', 'jungfrau')
 CORE = MAPS[MAP]['core']
 SPOTS = MAPS[MAP]['spots']
+RESERVOIR = MAPS[MAP].get('reservoir')
 LAT0, LON0 = MAPS[MAP]['origin']
 K = math.cos(math.radians(LAT0))      # ground metres per mercator metre
 

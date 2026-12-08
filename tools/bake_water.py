@@ -10,6 +10,7 @@ far   the lakes of VECTOR25 (BAFU) over the whole far square.
 
 water.bin (zlib): uint16 cw, ch, fw, fh, then cw * ch and fw * fh bytes, rows from north to south:
   the distance to the shore, 128 = on the shore, larger = water; one step is STEP_C metres (core) / STEP_F metres (far)
+  for a reservoir drawn down, cw * ch more bytes: the bed that has come out of the water (255 = bed)
 meta.json gets "water": {cw, ch, fw, fh, stepC, stepF} and "lakes": the larger ones with their place and level.
 """
 import sys, os, io, json, zlib, struct
@@ -62,6 +63,16 @@ if n:
 del holes
 # a brook a few metres wide would only be a broken line in the game's field: water starts at about 7 m of width
 w = ndi.binary_opening(w, disk(2))
+# a reservoir drawn down (bake.py has lowered its bed): the map's full lake goes, the lower one comes; the bed that
+# has come out of the water is kept as a mask, for the photo still shows water there
+bed = None
+if RESERVOIR:
+    res = np.load(os.path.join(cache, 'reservoir.npz'))
+    up = lambda m: np.repeat(np.repeat(m[2:2 + NY * 256, 2:2 + NX * 256], N // 256, 0), N // 256, 1)
+    old = up(res['old'])
+    w = (w & ~ndi.binary_dilation(old, disk(12))) | up(res['water'])
+    bed = ndi.binary_dilation(old, disk(5))
+    del old
 lab, n = ndi.label(w)
 print('pieces', n)
 
@@ -143,9 +154,14 @@ far = field(big, FPX, STEP_F, FQ)
 print('far lakes', round(float(big.sum()) * FPX * FPX / 1e6, 1), 'km2')
 
 raw = struct.pack('<4H', CW, CH, FN, FN) + core.tobytes() + far.tobytes()
+if bed is not None:
+    f = N // 128
+    raw += np.round(ndi.gaussian_filter(bed.astype(np.float32), 2).reshape(CH, f, CW, f).mean((1, 3)) * 255).astype(np.uint8).tobytes()
 z = zlib.compress(raw, 9)
 open(os.path.join(out, 'water.bin'), 'wb').write(z)
 meta['water'] = {'cw': CW, 'ch': CH, 'fw': FN, 'fh': FN, 'stepC': STEP_C, 'stepF': STEP_F}
+if bed is not None:
+    meta['water']['bed'] = 1
 meta['lakes'] = sorted(lakes, key=lambda l: -l['area'])[:40]
 json.dump(meta, open(os.path.join(out, 'meta.json'), 'w'), indent=1)
 print('water.bin', len(z), 'bytes (raw', len(raw), ')')

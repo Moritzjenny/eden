@@ -248,40 +248,73 @@ export function createPlanner(game) {
   // ---- from the wingsuit to the ground: glide at the aim point, flare when the canopy can only just make it, pull,
   // steer the canopy (S-turns while too high), flare onto the point. The canopy here is a plain steady glide with the trim of
   // the game's wing (chute.js: 12.5 m/s ahead, 4.2 down); the rivals fly theirs gently, so none of its dynamics is needed.
+  // A racer (o.vPull: the speed he is willing to open at) does not give his speed away in a long flare: he comes in low
+  // and fast, and pulls where the canopy, with what his speed still carries him while it opens, just reaches the field.
   const reachLeft = (hT, d) => (hT - 12) * 2.85 - (d - 40);
   function home(S0, s0, aimX, aimZ, margin, sTurn0 = 1, o = {}) {
     o = Object.assign({}, DEF, o);
     const out = S0.slice(), s = { x: s0.x, y: s0.y, z: s0.z, h: s0.h, bank: s0.bank, t: s0.t, s: s0.s, pin: s0.pin, st: Object.assign({}, s0.st) };
     let flare = false, hit = null;
-    for (let it = 0; it < 30 * 60; it++) {
+    const racer = o.vPull > 0, hold = o.aglHome || 30, steer = (dx, dz) => clamp(-wrapAngle(Math.atan2(dx, dz) - s.h) * 2.2, -0.9, 0.9);
+    if (racer) {
+      // what the canopy does with a height and a speed: it glides between 1.75:1 (front risers) and 3:1; he pulls where 2.3:1
+      // (and what his speed still carries him while it opens) brings him onto the field
+      const carry = (V, gam) => Math.max(0, V * Math.cos(gam) - 12.5) * 0.42 + 26;
+      // where a flare down to the speed he opens at would leave him
+      const flared = () => {
+        const q = { x: s.x, y: s.y, z: s.z, h: s.h, bank: s.bank, t: 0, s: 0, pin: s.pin, st: Object.assign({}, s.st) };
+        while (q.st.V > o.vPull && q.t < 5) suitStep(q, 0, 1);
+        return q;
+      };
+      for (let it = 0; it < 30 * 60; it++) {
+        const dx = aimX - s.x, dz = aimZ - s.z, d = Math.hypot(dx, dz), agl = s.y - gh(s.x, s.z);
+        const q = flared(), d2 = Math.hypot(aimX - q.x, aimZ - q.z) * (Math.abs(wrapAngle(Math.atan2(dx, dz) - s.h)) < 1.2 && q.s > d ? -1 : 1);
+        if (d2 <= (q.y - yLZ - 9) * 2.3 + carry(q.st.V, q.st.gam) - margin || agl < (o.aglPull || 24)) break;
+        // on a straight slope down to where he will pull, at the height he holds over the ground
+        // (flatter than his best glide only as long as he has speed to pay for it)
+        let gam = Math.min(clamp(Math.atan2(yLZ + hold + 4 - s.y, Math.max(50, d - 90)), -0.6, 0.05), GBG + (s.st.V - 50) * 0.03);
+        for (const a of [15, 40, 70, 110, 160]) gam = Math.max(gam, Math.atan2(floorAt(s.x + Math.sin(s.h) * a, s.z + Math.cos(s.h) * a) + hold - s.y, a));
+        rec(s, out);
+        suitStep(s, steer(dx, dz), pitchFor(s.st.V, gam));
+        if (hit = hitAt(s)) return { S: out, hit, landed: false };
+      }
+      for (let it = 0; it < 30 * 5 && s.st.V > o.vPull; it++) {
+        rec(s, out);
+        suitStep(s, steer(aimX - s.x, aimZ - s.z), 1);
+        if (hit = hitAt(s)) return { S: out, hit, landed: false };
+      }
+    } else for (let it = 0; it < 30 * 60; it++) {
       const dx = aimX - s.x, dz = aimZ - s.z, d = Math.hypot(dx, dz), agl = s.y - gh(s.x, s.z);
       if (reachLeft(s.y - yLZ, d) < margin || agl < (o.aglFlare || 40)) flare = true;
       let gam = clamp(GBG + (s.st.V - 51) * 0.03, -0.6, -0.12);
       for (const a of [15, 40, 70, 110]) gam = Math.max(gam, Math.atan2(floorAt(s.x + Math.sin(s.h) * a, s.z + Math.cos(s.h) * a) + 30 - s.y, a));
       rec(s, out);
-      suitStep(s, clamp(-wrapAngle(Math.atan2(dx, dz) - s.h) * 2.2, -0.9, 0.9), flare ? 1 : pitchFor(s.st.V, gam));
+      suitStep(s, steer(dx, dz), flare ? 1 : pitchFor(s.st.V, gam));
       if (hit = hitAt(s)) return { S: out, hit, landed: false };
       if ((flare && s.st.V < 40.5 && s.st.gam > -0.4) || s.y - gh(s.x, s.z) < (o.aglPull || 24)) break;
     }
-    const openAgl = s.y - gh(s.x, s.z), tOpen = s.t;
+    const openAgl = s.y - gh(s.x, s.z), tOpen = s.t, openV = s.st.V;
     // canopy
     const gam0 = s.st.gam, V0 = s.st.V;
     let vx = Math.sin(s.h) * Math.cos(gam0) * V0, vy = Math.sin(gam0) * V0, vz = Math.cos(s.h) * Math.cos(gam0) * V0;
-    let ct = 0, br = 0, cb = 0, rollIn = 0, sTurn = sTurn0, sTurnT = 0, landed = false, bank = 0;
+    let ct = 0, br = 0, fr = 0, cb = 0, rollIn = 0, sTurn = sTurn0, sTurnT = 0, landed = false, bank = 0;
     const SW = { x: -(Math.PI / 2 + gam0) * 0.95, vx: 0, z: 0, vz: 0, bx: -(gam0 + 0.1), bvx: 0, bz: 0, bvz: 0 };
     for (let it = 0; it < 30 * 200; it++) {
       ct += DT;
       const dx = aimX - s.x, dz = aimZ - s.z, d = Math.hypot(dx, dz);
       const agl = s.y - gh(s.x, s.z), excess = (s.y - yLZ) - 3 - d / 2.85, ready = ct > 2.4;
       let off = 0;
-      if (excess > 3 && d > 45) { sTurnT += DT; if (sTurnT > 3.2) { sTurnT = 0; sTurn = -sTurn; } off = sTurn * Math.min(1.3, excess / 10); }
+      // too high: S-turns. A racer pulls the front risers first (the wing dives: 15 m/s ahead, 8.6 down) and turns only for what they cannot take
+      const high = racer ? excess - 9 - d * 0.2 : excess;
+      if (high > 3 && d > 45) { sTurnT += DT; if (sTurnT > 3.2) { sTurnT = 0; sTurn = -sTurn; } off = sTurn * Math.min(1.3, high / 10); }
       const roll = !ready ? 0 : clamp(-wrapAngle(Math.atan2(dx, dz) + off - s.h) * 1.6, -0.72, 0.72) * (agl < 8 ? 0.3 : 1);
-      const brIn = agl < 4.5 ? 1 : d < 45 && excess > 0 ? clamp(excess / 8, 0, 0.6) : 0;
+      const brIn = agl < 4.5 ? 1 : !racer && d < 45 && excess > 0 ? clamp(excess / 8, 0, 0.6) : 0;
       br = lerp(br, brIn, DT * 5);
+      fr = lerp(fr, racer && ready && agl > 9 ? clamp(excess / 5, 0, 1) : 0, DT * 5);
       rollIn = lerp(rollIn, roll, Math.min(1, DT * 6));
       const tgt = roll * 0.8 * (1 - 0.45 * br);
       cb += (tgt - cb) * (1 - Math.exp(-DT * 2.2));
-      const fwd0 = 12.5 - 8 * br, sink0 = 4.2 - 2.4 * br, cosb = Math.cos(cb), g0 = Math.atan2(sink0, fwd0), gam = Math.atan(Math.tan(g0) / cosb), n = Math.cos(gam) / cosb;
+      const fwd0 = 12.5 - 8 * br + 2.5 * fr, sink0 = 4.2 - 2.4 * br + 4.4 * fr, cosb = Math.cos(cb), g0 = Math.atan2(sink0, fwd0), gam = Math.atan(Math.tan(g0) / cosb), n = Math.cos(gam) / cosb;
       const V = Math.hypot(fwd0, sink0) * Math.sqrt(n / Math.cos(g0)), fwd = V * Math.cos(gam), sink = V * Math.sin(gam);
       const omega = clamp(n * G * Math.sin(cb) / Math.max(4, fwd) + roll * 0.14, -2.3, 2.3);
       s.h = wrapAngle(s.h - omega * DT);
@@ -296,11 +329,12 @@ export function createPlanner(game) {
       s.x += vx * DT; s.y += vy * DT; s.z += vz * DT; s.t += DT; s.s += Math.hypot(vx, vz) * DT;
       const gnd = gh(s.x, s.z);
       if (s.y <= gnd + 0.4) { s.y = gnd; landed = true; }
-      out.push({ t: s.t, x: s.x, y: s.y, z: s.z, h: s.h, g: Math.atan2(vy, Math.hypot(vx, vz)), b: bank, pin: 0, V: Math.hypot(vx, vy, vz), s: s.s, c: ct, br, ro: rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz });
+      out.push({ t: s.t, x: s.x, y: s.y, z: s.z, h: s.h, g: Math.atan2(vy, Math.hypot(vx, vz)), b: bank, pin: 0, V: Math.hypot(vx, vy, vz), s: s.s, c: ct, br, fr, ro: rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz });
       if (landed) break;
       if (ct > 3 && (hit = hitAt(s, 0.5)) && hit !== 'Boden') return { S: out, hit, landed: false };
     }
-    return { S: out, landed, x: s.x, z: s.z, tdT: s.t, tOpen, openAgl, miss: Math.hypot(s.x - TX, s.z - TZ), water: W.isWater(s.x, s.z), hit: null };
+    // (the game's own rule: who touches down before his canopy is open has pulled too late)
+    return { S: out, landed: landed && ct > 2.9, late: landed && ct <= 2.9, x: s.x, z: s.z, tdT: s.t, tOpen, openAgl, openV, miss: Math.hypot(s.x - TX, s.z - TZ), water: W.isWater(s.x, s.z), hit: null };
   }
   // a whole flight that ends on the point (px, pz): a few shots, correcting the aim
   function land(fl, px, pz, margin, o) {

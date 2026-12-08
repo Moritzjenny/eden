@@ -140,8 +140,18 @@ if not os.path.exists(fine_p):
         if w[sl].min() < 1:
             MXg, MYg = np.meshgrid(xs, ys[sl])
             fine[sl] = far_at(MXg, MYg) * (1 - w[sl]) + fine[sl] * w[sl]
+    if RESERVOIR:
+        from reservoir import draw_down
+        at = dict((n, (E, N)) for n, E, N in SPOTS)
+        def rc(E, N):
+            mx, my = to_merc.transform(E, N)
+            return (cmy0 - my) / PX + AP, (mx - cmx0) / PX + AP
+        y0, y, old, wat = draw_down(fine, rc, PX * K, RESERVOIR['at'], [at[n] for n in RESERVOIR['dam']], RESERVOIR['drop'], RESERVOIR['slope'])
+        np.savez_compressed(os.path.join(cache, 'reservoir.npz'), y0=y0, y=y, old=old, water=wat)
+        print('reservoir: level', round(y0, 2), '->', round(y, 2), '| lake', round(float(old.sum()) * (PX * K) ** 2 / 1e6, 2), '->', round(float(wat.sum()) * (PX * K) ** 2 / 1e6, 2), 'km2')
     np.save(fine_p, fine)
 fine = np.load(fine_p, mmap_mode='r')
+RES = np.load(os.path.join(cache, 'reservoir.npz')) if RESERVOIR else None
 print('fine grid', fine.shape, 'min', float(fine.min()), 'max', float(fine.max()))
 
 DM = lambda a: np.clip(np.round(np.asarray(a) * 10), 0, 65535).astype(np.uint16)
@@ -202,6 +212,9 @@ if want('grids'):
     mid = sm[AP::4, AP::4][:MH, :MW]
     # the outermost ring must equal the far grid exactly (it was blended to it above, the filter disturbs it a little)
     mid[0, :] = f[AP, AP::4][:MW]; mid[-1, :] = f[AP + NY * 256, AP::4][:MW]; mid[:, 0] = f[AP::4, AP][:MH]; mid[:, -1] = f[AP::4, AP + NX * 256][:MH]
+    if RES is not None:
+        from reservoir import lower_far
+        lower_far(far, f, int(round((cmx0 - fmx0) / FPX)), int(round((fmy0 - cmy0) / FPX)), AP, RES['old'])
     for name, g in (('mid', mid), ('far', far)):
         z = zlib.compress(pack16(DM(g)), 9)
         open(os.path.join(out, name + '.bin'), 'wb').write(z)
@@ -239,5 +252,9 @@ meta = {
 }
 for name, E, N in SPOTS:
     meta['spots'][name] = spot(E, N)
+if RES is not None:
+    rr, cc = np.nonzero(RES['old'])
+    wx = lambda c: round((cmx0 + (c - AP) * PX - MX0) * K, 1); wz = lambda r: round((MY0 - (cmy0 - (r - AP) * PX)) * K, 1)
+    meta['reservoir'] = {'y': round(float(RES['y']), 2), 'y0': round(float(RES['y0']), 2), 'box': [wx(cc.min()), wz(rr.min()), wx(cc.max()), wz(rr.max())], 'dam': list(RESERVOIR['dam'])}
 json.dump(meta, open(os.path.join(out, 'meta.json'), 'w'), indent=1)
 print(json.dumps(meta['spots']))

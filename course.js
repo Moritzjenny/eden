@@ -17,12 +17,29 @@ export async function loadCourse(url) {
   return c;
 }
 // a recorded flight: ten samples a second, whole numbers, each the difference to the one before
-function unpack(tr) {
+export function unpack(tr) {
   const S = { n: tr.n, dt: tr.dt, open: tr.open };
   for (const k in tr.F) { const a = new Float32Array(tr.n), d = tr[k], f = tr.F[k]; let v = 0; for (let i = 0; i < tr.n; i++) { v += d[i]; a[i] = v / f; } S[k] = a; }
   return S;
 }
 const KEYS = ['x', 'y', 'z', 'h', 'g', 'b', 'pin', 'V', 'c', 'br', 'ro', 'sx', 'sz', 'bx', 'bz'];
+// ... and the same of a flight the game recorded itself (rec: its samples frame by frame, with their time t): the player's ghost
+export function packTrack(rec) {
+  const F = { x: 10, y: 10, z: 10, h: 1000, g: 1000, b: 1000, pin: 100, V: 10, c: 100, br: 100, ro: 100, sx: 1000, sz: 1000, bx: 1000, bz: 1000 };
+  const o = { n: 0, dt: 0.1, open: -1, F }, prev = {};
+  for (const k of KEYS) o[k] = [];
+  let hc = 0, hp = 0, j = 0;
+  for (let t = 0; t <= rec[rec.length - 1].t + 0.099; t += 0.1) {
+    while (j < rec.length - 1 && rec[j].t < t) j++;
+    const a = rec[j];
+    if (o.n) hc += Math.atan2(Math.sin(a.h - hp), Math.cos(a.h - hp)); else hc = a.h;      // the heading without its jumps at +-180 degrees
+    hp = a.h;
+    if (o.open < 0 && a.c > 0) o.open = o.n;
+    for (const k of KEYS) { const v = Math.round((k === 'h' ? hc : a[k] || 0) * F[k]); o[k].push(v - (prev[k] || 0)); prev[k] = v; }
+    o.n++;
+  }
+  return o;
+}
 function sample(S, t, out) {
   const f = clamp(t / S.dt, 0, S.n - 1), i = Math.min(S.n - 2, Math.floor(f)), u = f - i;
   for (const k of KEYS) out[k] = S[k][i] + (S[k][i + 1] - S[k][i]) * u;
@@ -122,10 +139,15 @@ function nameTag(text, color) {
   s.renderOrder = 21; return s;
 }
 // bots: the rivals of course.json (name, tint, accent, canopy, T, stand, S); heli: the machine they hang on before the start
+// The last of them is the player's ghost: his best race so far, pale and half transparent. It flies along once setGhost has
+// given it a flight ({ T, Td, S }); it has no place at the exit (it is the player himself) and appears as it lets go.
+const GHOST = { name: 'Geist', tint: '#e6edf6', accent: '#aab8c8', canopy: ['#f4f7fb', '#cfd9e6', '#f4f7fb', '#cfd9e6', '#f4f7fb', '#cfd9e6', '#f4f7fb'], ghost: true, T: 1e9, S: null, stand: [0, 0, 0, 0] };
 export function createRivals(scene, bots, { heli = null, groundH }) {
-  const list = bots.map(b => {
+  let shown = false;
+  const list = [...bots, Object.assign({}, GHOST)].map(b => {
     const flier = createFlier(scene, { tint: b.tint, accent: b.accent });
     const canopy = createCanopy(b.canopy); canopy.visible = false; flier.rig.add(canopy);
+    if (b.ghost) flier.rig.traverse(o => { if (o.material && !o.material.transparent) { o.material.transparent = true; o.material.opacity = 0.5; } });
     const tag = nameTag(b.name, b.tint); scene.add(tag);
     const pos = new Float32Array(TRAIL * 3), col = new Float32Array(TRAIL * 3), geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3)); geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
@@ -135,17 +157,23 @@ export function createRivals(scene, bots, { heli = null, groundH }) {
     for (let i = 0; i < TRAIL; i++) { const k = (1 - i / (TRAIL - 1)) ** 1.5 * 1.6; col[i * 3] = c.r * k; col[i * 3 + 1] = c.g * k; col[i * 3 + 2] = c.b * k; }
     return { b, flier, canopy, tag, trail, pos, a: {}, q: {}, sweep: 0 };
   });
-  const show = on => { for (const o of list) o.flier.rig.visible = o.tag.visible = o.trail.visible = on; };
+  const show = on => { shown = on; for (const o of list) o.flier.rig.visible = o.tag.visible = o.trail.visible = on && !o.b.ghost; };
   show(false);
+  const ghost = list[list.length - 1].b;
   const api = {
-    list, n: list.length, show,
+    list, n: bots.length, show,
     // where rival k is at race time t: { x, y, z, canopy, landed }
-    at(k, t, out = {}) { const o = list[k]; sample(o.b.S, Math.max(0, t), out); out.landed = t >= o.b.T; return out; },
+    at(k, t, out = {}) { const o = list[k]; sample(o.b.S, Math.max(0, t), out); out.landed = t >= (o.b.Td ?? o.b.T); return out; },
+    // the ghost's flight: { T: its time with the penalty, Td: its touchdown, S: the track } or null
+    setGhost(g) { Object.assign(ghost, g ? { T: g.T, Td: g.Td, S: g.S, stand: [g.S.x[0], g.S.y[0], g.S.z[0], g.S.h[0]] } : { T: 1e9, S: null }); },
+    get ghost() { return ghost.S ? ghost : null; },
     // t: seconds since the pilots let go (< 0: they wait at the exit); crouch: 0..1 the knees bend for the push-off
     update(t, time, cam, crouch = 0) {
       for (const o of list) {
-        const { flier, canopy, b } = o, { rig, pivot, model } = flier, a = sample(b.S, Math.max(0, t), o.a);
-        const landed = t >= b.T;
+        const { flier, canopy, b } = o, { rig, pivot, model } = flier;
+        if (b.ghost) { const on = shown && !!b.S && t > 0.5; rig.visible = o.tag.visible = on; if (!on) { o.trail.visible = false; continue; } }
+        const a = sample(b.S, Math.max(0, t), o.a);
+        const landed = t >= (b.Td ?? b.T);
         if (t <= 0) {
           // waiting: beside the board, or on the skid of the hovering machine, looking out
           rig.position.set(b.stand[0], b.stand[1], b.stand[2]); rig.rotation.set(0, b.stand[3], 0);
@@ -158,12 +186,12 @@ export function createRivals(scene, bots, { heli = null, groundH }) {
           pivot.rotation.order = 'YXZ'; pivot.rotation.set(lerp(-Math.PI / 2, -(a.g + 0.1), smooth(0, 0.6, t)), 0, a.b); pivot.position.set(0, STAND_Y * (1 - smooth(0, 0.6, t)), 0);
           const turn = a.b / 1.05, sw = 0.08 + (a.pin > 0 ? a.pin * 0.32 : a.pin * 0.5);
           o.sweep = lerp(o.sweep, sw, 0.2);
-          flier.fly({ sweep: o.sweep, legSpread: 0.2 + Math.max(0, a.pin) * 0.08 - Math.max(0, -a.pin) * 0.06, turn, steer: turn, pin: a.pin, flutter: 0.01 * clamp(a.V / 60, 0, 1.5), flail: 0, speed: clamp(a.V / 60, 0, 1.5), t: time + b.T, dip: 0, dipLeg: 0 });
-          model.rotation.set(0, -turn * 0.12, Math.sin(time * 2.3 + b.T) * 0.025);
+          flier.fly({ sweep: o.sweep, legSpread: 0.2 + Math.max(0, a.pin) * 0.08 - Math.max(0, -a.pin) * 0.06, turn, steer: turn, pin: a.pin, flutter: 0.01 * clamp(a.V / 60, 0, 1.5), flail: 0, speed: clamp(a.V / 60, 0, 1.5), t: time + b.T % 100, dip: 0, dipLeg: 0 });
+          model.rotation.set(0, -turn * 0.12, Math.sin(time * 2.3 + b.T % 100) * 0.025);
           canopy.visible = false;
         } else {
           rig.position.set(a.x, landed ? groundH(a.x, a.z) : a.y, a.z); rig.rotation.set(0, a.h, 0);
-          const settle = landed ? Math.min(1, (t - b.T) * 0.7) : 0, e = settle * settle * (3 - 2 * settle), hangY = STAND_Y * (1 - Math.exp(-a.c * 3));
+          const settle = landed ? Math.min(1, (t - (b.Td ?? b.T)) * 0.7) : 0, e = settle * settle * (3 - 2 * settle), hangY = STAND_Y * (1 - Math.exp(-a.c * 3));
           pivot.quaternion.setFromAxisAngle(AZ, a.bz * (1 - e)).multiply(_qx.setFromAxisAngle(AX, lerp(a.bx, -Math.PI / 2, e))).multiply(_qz.setFromAxisAngle(AZ, a.b * (1 - e)));
           const k = smooth(0, 0.5, a.c);
           _v.set(0, 0, SHZ).applyQuaternion(pivot.quaternion);
