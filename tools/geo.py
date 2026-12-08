@@ -36,6 +36,16 @@ MAPS = {
         # the Lac des Dix as in spring, before the melt has filled it: 42 m below the crest (the elevation model has it full)
         'reservoir': {'at': (2597006, 1100571), 'dam': ('dam0', 'dam1', 'dam2', 'dam3', 'dam4'), 'drop': 42, 'slope': 0.7},
     },
+    'matterhorn': {
+        'core': (2614, 1085, 2630, 1100), 'origin': (46.0207, 7.7476),          # Zermatt
+        # south of the Matterhorn the core reaches into Italy, where swissALTI3D has no tiles: the bake fills it from the
+        # terrain tiles of AWS (coarser), see fill_gaps in bake.py
+        'spots': [('matterhorn', 2617049, 1091673), ('kleinmatterhorn', 2622535, 1087467), ('trockenersteg', 2621915, 1091147), ('schwarzsee', 2620942, 1093431),
+                  ('furi', 2622737, 1094502), ('gornergrat', 2626920, 1092470)],
+        'models': {'tiles': ('2024-05_1348-11', '2024-05_1348-12'), 'box': (-900, -1200, 1100, 1300)},
+        # cable cars (all of swissTLM3D in the map) and the Gornergrat railway: from its station in Zermatt to the top
+        'lifts': {'rail': {'name': 'Gornergratbahn', 'rack': '2', 'from': (2624420, 1096230), 'to': (2626930, 1092460)}},
+    },
 }
 MAP = os.environ.get('MAP', 'jungfrau')
 CORE = MAPS[MAP]['core']

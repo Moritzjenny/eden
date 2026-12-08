@@ -13,7 +13,7 @@ on the photographs of the inventory of cultural property (ch.babs.kulturgueter) 
   kind   only the solid of this kind (2 church, 3 church tower, 4 chapel), where two stand in one another
   arms   coats of arms painted on the front
 """
-STYLES = [None, 'engadin', 'patrician', 'hotel', 'modern', 'barn', 'shed', 'church', 'tower', 'chapel', 'stone', 'hall', 'villa', 'keep']
+STYLES = [None, 'engadin', 'patrician', 'hotel', 'modern', 'barn', 'shed', 'church', 'tower', 'chapel', 'stone', 'hall', 'villa', 'keep', 'chalet']
 
 WHITE, CREAM = '#f5f3ec', '#ebe4d2'
 

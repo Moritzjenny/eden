@@ -27,7 +27,7 @@ const R_PLASTER_WIN = 0, R_TIMBER_WIN = 1, R_TIMBER = 2, R_PLASTER = 3, R_ENGADI
   R_MOD_WIN = 16, R_MOD_BALC = 17, R_SHUT_WIN = 18, R_STONE = 19, R_HALL = 20, R_GARAGE = 21, R_DOOR = 22, R_ARMS = 23;
 const WOOD = new Set([R_TIMBER_WIN, R_TIMBER, R_BALCONY, R_BOARDS]);
 // what a house of a village model is (tools/houses.py has the same list)
-const ST = { rule: 0, engadin: 1, patrician: 2, hotel: 3, modern: 4, barn: 5, shed: 6, church: 7, tower: 8, chapel: 9, stone: 10, hall: 11, villa: 12, keep: 13 };
+const ST = { rule: 0, engadin: 1, patrician: 2, hotel: 3, modern: 4, barn: 5, shed: 6, church: 7, tower: 8, chapel: 9, stone: 10, hall: 11, villa: 12, keep: 13, chalet: 14 };
 const LIME_LIN = [lin(236), lin(230), lin(218)];
 // v range of a row of the facade sheet (or of its pixel lines y0 .. y1, counted from the top of the row)
 const VROW = (r, y0 = 0, y1 = 128) => [1 - (r + y1 / 128) / ROWS + PXV, 1 - (r + y0 / 128) / ROWS - PXV];
@@ -557,6 +557,8 @@ export async function loadBuildings(W, T, base = 'data/', MAP = {}) {
     if (!st) {
       st = m.kind === 2 ? ST.church : m.kind === 3 ? ST.tower : m.kind === 4 ? ST.chapel : m.kind === 5 ? ST.stone
         : H < 3.4 || A < 34 ? ST.shed
+        // a village of the Valais: larch on a stone base, the old barns (Stadel) of boards, the big hotels plastered
+        : !ENG ? (m.age <= 1 && A < 95 && H < 9 ? ST.barn : flat && A > 700 ? ST.hall : A > 420 && H > 11 && m.age >= 2 ? ST.hotel : ST.chalet)
         : m.age <= 1 ? (A >= 105 || r3 > 0.45 || H > 9.5 ? ST.engadin : ST.barn)
         : m.age === 2 ? (A > 420 ? ST.hotel : ST.villa)
         : flat && A > 700 ? ST.hall : ST.modern;
@@ -577,8 +579,10 @@ export async function loadBuildings(W, T, base = 'data/', MAP = {}) {
     const fam = tagged ? m.wall.map((v, i) => lin(v) / LIME_LIN[i])
       : st === ST.engadin || st === ST.patrician ? (r5 < 0.58 ? [1.04, 1.055, 1.1] : r5 < 0.8 ? [1.03, 1.02, 0.99] : r5 < 0.88 ? [1.02, 0.95, 0.8] : r5 < 0.94 ? [1.02, 0.89, 0.84] : [0.93, 0.93, 0.93])
       : st === ST.church || st === ST.tower ? [1.08, 1.095, 1.14] : st === ST.chapel ? [1.04, 1.03, 0.98]
-      : st === ST.villa || st === ST.hotel ? (r5 < 0.5 ? [1.03, 1.0, 0.92] : [1.05, 1.06, 1.08]) : st === ST.hall ? [0.97, 0.97, 0.98] : [1.05, 1.055, 1.07];
-    const plasterC = fam.map(v => v * pw), tw = 0.62 + 0.55 * r2, timberC = [tw, tw * (0.96 + 0.08 * r1), tw * (0.94 + 0.12 * r1)], stoneC = [0.95 + 0.1 * r1, 0.95 + 0.1 * r1, 0.95 + 0.1 * r1];
+      : st === ST.villa || st === ST.hotel ? (r5 < 0.5 ? [1.03, 1.0, 0.92] : [1.05, 1.06, 1.08]) : st === ST.hall ? [0.97, 0.97, 0.98]
+      : st === ST.chalet ? (r5 < 0.5 ? [0.93, 0.92, 0.9] : [1.0, 0.98, 0.94]) : [1.05, 1.055, 1.07];
+    // (the larch of an old house has burnt dark in the sun)
+    const plasterC = fam.map(v => v * pw), tw = st === ST.chalet || (st === ST.barn && !ENG) ? (m.age <= 2 && r1 < 0.6 ? 0.42 + 0.22 * r2 : 0.62 + 0.42 * r2) : 0.62 + 0.55 * r2, timberC = [tw, tw * (0.96 + 0.08 * r1), tw * (0.94 + 0.12 * r1)], stoneC = [0.95 + 0.1 * r1, 0.95 + 0.1 * r1, 0.95 + 0.1 * r1];
     const colOf = row => (WOOD.has(row) ? timberC : row === R_STONE ? stoneC : plasterC);
     // ---- the storeys. The ground floor stands on the ground of the front (the gate is there); where the ground falls away behind
     //      the house there are floors below it, and uphill the lower floors lie in the ground. Above the eaves the same step goes on.
@@ -644,6 +648,13 @@ export async function loadBuildings(W, T, base = 'data/', MAP = {}) {
         // the tower house of a noble family: thick walls, few small windows, the door on the first floor
         case ST.keep: return isF && sr === 1 && door ? R_DOOR : sr > 0 && !up && hash2(rec + wi * 7, s * 3 + b) < 0.4 ? R_ENG_TINY : R_PLASTER;
         case ST.hall: return s === nSt - 1 ? R_HALL : R_PLASTER;
+        // the chalet: a masonry ground floor (the door in it), timber above, the balconies on the sunny side and the front
+        case ST.chalet:
+          if (up) return mid && w.L > 5 ? R_TIMBER_WIN : R_TIMBER;
+          if (sr < 0) return R_STONE;
+          if (sr === 0) return isF && door && bw > 1.8 ? R_DOOR : R_PLASTER_WIN;
+          if ((wi === sunny || isF) && w.L > 5) return R_BALCONY;
+          return hash2(rec + wi * 5 + b, s * 7 + 3) < 0.2 ? R_TIMBER : R_TIMBER_WIN;
       }
       return R_PLASTER;
     };
@@ -686,7 +697,7 @@ export async function loadBuildings(W, T, base = 'data/', MAP = {}) {
           rows[c + 1] = r;
         }
         // what a cut storey is made of: boards where its whole neighbours are, else plaster
-        const plain = st === ST.barn || (st === ST.shed && m.age < 3) ? R_BOARDS : st === ST.stone ? R_STONE : st === ST.modern && s >= nSt && r3 < 0.4 ? R_BOARDS : R_PLASTER;
+        const plain = st === ST.barn || (st === ST.shed && m.age < 3) ? R_BOARDS : st === ST.stone ? R_STONE : st === ST.chalet && s > w.g0 ? R_TIMBER : st === ST.modern && s >= nSt && r3 < 0.4 ? R_BOARDS : R_PLASTER;
         for (let c = c0; c < c1;) {
           const row = rows[c + 1]; let e = c + 1;
           while (e < c1 && rows[e + 1] === row && row < 200) e++;

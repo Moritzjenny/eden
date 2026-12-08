@@ -25,6 +25,7 @@ export function createPlanner(game) {
       const dx = x - b.x, dz = z - b.z, lx = dx * b.c - dz * b.s, lz = dx * b.s + dz * b.c;
       if (Math.abs(lx) < b.hx + pad && Math.abs(lz) < b.hz + pad) f = Math.max(f, b.y + b.hy + 2);
     }
+    if (W.lifts) f = Math.max(f, W.lifts.floorAt(x, z, pad));          // cable cars: over their ropes, masts and stations
     return f;
   };
   // the fine elevation (and with it the trees) of a box; resolves when it is all there
@@ -171,6 +172,7 @@ export function createPlanner(game) {
       const dx = s.x - b.x, dz = s.z - b.z, lx = dx * b.c - dz * b.s, lz = dx * b.s + dz * b.c;
       if (Math.abs(lx) < b.hx + 0.8 + m && Math.abs(lz) < b.hz + 0.8 + m && Math.abs(s.y - b.y) < b.hy + 0.8 + m) hit = b.kind;
     }
+    if (W.lifts) hit = W.lifts.hitAt(s.x, s.y, s.z, m) || hit;
     return hit;
   }
 

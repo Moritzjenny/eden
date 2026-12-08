@@ -53,6 +53,18 @@ module.exports = {
       bot(2, EASY, END_EASY, { seat: [-1, -1.1, 8, 1], lane: -28, land: [1, 4], pilot: AMA }),
     ],
   },
+  // the helicopter stands in front of the Matterhorn's north face at 4320 m, nose to Zermatt: 7.3 km and 2700 m down to the
+  // meadow by the valley station (with the ropes of three cable cars across the last kilometre)
+  matterhorn: {
+    hover: [-6880, 4320, 4560, 2.07],
+    box: [-7500, 600, 400, 5300], speeds: [52, 60, 68, 75, 82, 90],
+    ring: { vmax: 82, dp: { cmin: 12, agl: 22, fade: 80, wp: 1, wl: 0.12, wturn: 10 }, end: { rl0: 60, rl1: 160, dmin: 250, dmax: 500 }, gap: 4.5, pilot: { tol: 12, agl: 24, sag: 45, aglFlare: 110, aglPull: 70 } },
+    bots: [
+      bot(0, FAST, END_ACE, { seat: [-1, 0.6, 4, 1], lane: -14, land: [-3, 2], pilot: ACE }),
+      bot(1, MID, END_MID, { seat: [1, 1.3, 6, 1], lane: 14, land: [3, -3], pilot: PRO }),
+      bot(2, EASY, END_EASY, { seat: [-1, -1.1, 8, 1], lane: -28, land: [1, 4], pilot: AMA }),
+    ],
+  },
   // the parcours and one rival go down the wall into the Crack (the slot's own line, flown in a dive) and out over the alp to the lake
   walensee: {
     box: [-3000, -3700, 1500, 800], speeds: [52, 60, 68, 75, 82, 90, 100],

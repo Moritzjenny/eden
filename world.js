@@ -3,6 +3,7 @@ import { loadTerrain } from './terrain.js';
 import { buildForest } from './forest.js';
 import { loadBuildings } from './buildings.js';
 import { createHeli } from './heli.js';
+import { loadLifts } from './lifts.js';
 
 // ============================================================
 //  The world: a real piece of the Alps (swisstopo elevation + aerial photos), the trees and houses
@@ -64,6 +65,27 @@ export const MAPS = {
     info: ['🚁 Der Heli schwebt 980 m über dem Lac des Dix, die Nase zur Grande Dixence (285 m – die höchste Gewichtsstaumauer der Welt)',
       '💦 Stausee-Challenge: steil hinunter, mit dem Fuss den See berühren, dann hochziehen und über die Mauerkrone – 44 m über dem Wasser. Je schneller am Wasser, desto höher kommst du',
       '🪂 Hinter der Krone 285 m die Mauer hinab ins Val des Dix, Landung auf der Wiese (Lichtsäule)'],
+  },
+  matterhorn: {
+    title: 'MATTERHORN · ZERMATT', short: 'Matterhorn', data: 'data/matterhorn/', lz: [-425, 1095], lzName: 'Landewiese an der Vispa', best: 'matterhorn-heli',
+    heli: {
+      speed: 68,
+      // along the north face at 4320 m (the wall 270 m to the right), over the Theodul glacier to the Klein Matterhorn, across the
+      // Gorner glacier to the Gornergrat, down over Riffelalp to Zermatt and up the Zmutt valley to the face again
+      path: [[-7700, 4280, 4150], [-6880, 4320, 4560], [-5900, 4250, 4450], [-4700, 4200, 5600], [-3300, 4150, 7500], [-1700, 4100, 8650], [0, 3950, 7900],
+        [1700, 3650, 5800], [2600, 3450, 4250], [2000, 3150, 2700], [900, 2700, 1300], [0, 2300, 0], [-1300, 2550, 600], [-2900, 3050, 1500],
+        [-4600, 3550, 2500], [-6000, 3950, 3200], [-7200, 4200, 3500]],
+      peaks: [['Matterhorn', -6879, 4928], ['Klein Matterhorn', -1423, 9153], ['Gornergrat', 2969, 4166], ['Zermatt', 0, 0, '⛪', 22]],
+    },
+    treeLine: 2250, leafy: 0.05, houses: 'chalet',
+    // Zermatt stands as it is built (models.bin); the cable cars and the Gornergrat railway run (lifts.json)
+    models: 1, lifts: 1,
+    credit: 'Italien: Höhen AWS Terrain Tiles',
+    suit: { CD0: 0.10, k: 0.193, G0: -0.29 },
+    goLabel: 'Einsteigen', go: 'Heli-Runde: Matterhorn-Nordwand · Ziel Zermatt',
+    info: ['🚁 Der Heli fliegt seine Runde: an der Matterhorn-Nordwand entlang (4320 m) → Klein Matterhorn → Gornergrat → über Zermatt. Spring ab, wo du willst – von der Nordwand sind es 2700 Höhenmeter bis ins Dorf',
+      '🚡 Die Seilbahnen fahren: Seile, Masten, Gondeln und die Gornergratbahn sind echte Hindernisse – unten durch oder knapp vorbei gibt Punkte',
+      '🪂 Landung auf der Wiese an der Vispa, gleich neben der Talstation (Lichtsäule) – Achtung, Seile im Anflug!'],
   },
 };
 export const MAP_ID = (() => {
@@ -263,6 +285,10 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
   const houses = await loadBuildings(W, T, MAP.data, MAP);
   if (houses) { W.boxesNear = houses.boxesNear; W.buildHouses = houses.buildNow; }
 
+  // ---------------- cable cars and the rack railway ----------------
+  const lifts = MAP.lifts ? await loadLifts(W, T, MAP.data) : null;
+  if (lifts) { W.lifts = lifts; W.wires = lifts.wires; }
+
   // per quality: tile error, finest zoom, tree range, radius of the mid-detail trees, radius of the card trees, extra coarseness far away
   const Q = [[0.4, 18, 1400, 200, 150, 0.9], [0.47, 18, 1150, 170, 120, 1.1], [0.56, 17, 950, 140, 90, 1.3], [0.7, 17, 750, 110, 0, 1.6]];
   W.setQuality = l => { const q = Q[l]; T.setDetail(q[0], q[1], q[5]); forest.setRange(q[2], q[3], q[4]); if (houses) houses.setRange(l < 2 ? 2600 : 1900); };
@@ -284,6 +310,7 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     if (W.crack) { const d = Math.hypot(camera.position.x - W.crack.x, camera.position.z - W.crack.z); W.crack.beam.material.uniforms.uA.value = 0.42 * Math.min(1, Math.max(0, (d - 120) / 500)); }
     T.setTime(time);
     if (heli) heli.spin(dt);
+    if (lifts) lifts.update(time);
   };
   // let the tiles around the exit sharpen before the first picture (the photos keep coming while you look)
   {

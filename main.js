@@ -142,6 +142,7 @@ $('mapTitle').textContent = MAP.title;
 $('mapInfo').innerHTML = MAP.info.join('<br>');
 $('goLabel').textContent = MAP.goLabel || 'Abspringen';
 $('goSub').textContent = MAP.go;
+if (MAP.credit) { $('mapCredit').textContent = ' · ' + MAP.credit; $('credit').textContent = '© swisstopo · Italien: AWS Terrain Tiles'; }
 for (const id in MAPS) {
   const b = document.createElement('button');
   b.className = 'chip' + (id === MAP_ID ? ' on' : ''); b.textContent = MAPS[id].short;
@@ -945,12 +946,14 @@ function step(dt) {
     if (u < 0) continue;
     const wy = lerp(w.ay, w.by, u) - w.sag * 4 * u * (1 - u);
     const dy = P.pos.y - wy;
-    if (Math.abs(dy) < 1.4) hitLine = 'Stromleitung';
+    if (Math.abs(dy) < 1.4) hitLine = w.hit || 'Stromleitung';
     else if (state === 'fly' && !P.nearIds.has(w.key)) {
-      if (dy < 0) { P.nearIds.add(w.key); bonus(200, 'UNTER DER LEITUNG DURCH!'); }
-      else if (dy < 10) { P.nearIds.add(w.key); bonus(80, 'KNAPP ÜBER DER LEITUNG!'); }
+      if (dy < 0 && (!w.under || dy > -40)) { P.nearIds.add(w.key); bonus(w.under ? 250 : 200, w.under || 'UNTER DER LEITUNG DURCH!'); }
+      else if (dy > 0 && dy < 10) { P.nearIds.add(w.key); bonus(w.over ? 100 : 80, w.over || 'KNAPP ÜBER DER LEITUNG!'); }
     }
   }
+  // cable cars, their masts and stations, the rack railway and its bridges
+  if (W.lifts) { const h = W.lifts.check(prevX, prevY, prevZ, P.pos.x, P.pos.y, P.pos.z, state === 'fly', P.nearIds, bonus); if (h) hitLine = h; }
 
   // traffic
   if (agl < 30) {

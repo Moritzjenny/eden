@@ -77,6 +77,7 @@ const TYPES = { '.js': 'text/javascript', '.png': 'image/png', '.html': 'text/ht
   };
   const cfg = { grid: C.grid || 60, box: C.box, prof: 0, lines: [line('Parcours', C.ring, { stamp: 0, legs: C.ring.legs }), ...C.bots.map(q => line(q.name, q, { legs: q.legs }))] };
   for (const L of cfg.lines) if (!L.legs) delete L.legs;
+  if (process.env.DUMP) { fs.writeFileSync(process.env.DUMP + '.json', JSON.stringify(info.I)); fs.writeFileSync(process.env.DUMP + '.bin', buf); fs.writeFileSync(process.env.DUMP + '.cfg.json', JSON.stringify(cfg)); }   // (to try the search alone: node tools/route_dp.js)
   const lines = findLines(info.I, H, cfg);
   if (lines.length < cfg.lines.length) { console.log('not every line was found'); await b.close(); process.exit(1); }
   // the rivals leave the exit side by side: each line begins in a lane of its own and runs into its course over the first 700 m
@@ -93,7 +94,7 @@ const TYPES = { '.js': 'text/javascript', '.png': 'image/png', '.html': 'text/ht
   // ---- 3. fly them
   const res = await p.evaluate(async ({ lines, C, starts }) => {
     const { pack } = await import('/tools/plan_course.js');
-    const PL = window.__PL, r1 = v => +v.toFixed(1);
+    const PL = window.__PL, r1 = v => (typeof v === 'number' ? +v.toFixed(1) : v);
     const out = { rings: null, bots: [], view: [] };
     lines.forEach((L, k) => {
       const c = k ? C.bots[k - 1] : C.ring, o = Object.assign({ VD: 120, VT: 51, clear: 10 }, c.pilot || {});
