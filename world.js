@@ -29,8 +29,10 @@ export const MAPS = {
       peaks: [['Piz Mezzaun', 412, 3626], ['Piz Uter', 3207, 3720], ['Piz Arpiglia', 3493, 2414]],
     },
     treeLine: 2380, leafy: 0.06, houses: 'engadin',
-    // San Luzi on the square of Zuoz with its slender tower, the chapel San Bastiaun, the church of S-chanf
-    churches: [{ nave: [13.4, 49.6], tower: [24, 40], h: 52 }, { nave: [-46.8, 297.9], turret: 1 }, { nave: [1791.4, -998.5], tower: [1805, -1013], h: 40 }],
+    // Zuoz stands as it is built (data/engadin/models.bin: every house in its true shape, San Luzi with its needle of a spire);
+    // of the other villages the church of S-chanf is named
+    models: 1,
+    churches: [{ nave: [1791.4, -998.5], tower: [1805, -1013], h: 40 }],
     // a suit a little better than the usual one (best glide 3.6:1 instead of 2.5:1, hands off 3.3:1): the valley is wide
     suit: { CD0: 0.10, k: 0.193, G0: -0.29 },
     goLabel: 'Einsteigen', go: 'Heli-Runde über drei Gipfel · Ziel Zuoz',
@@ -254,7 +256,7 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
 
   // ---------------- houses ----------------
   const houses = await loadBuildings(W, T, MAP.data, MAP);
-  if (houses) W.boxesNear = houses.boxesNear;
+  if (houses) { W.boxesNear = houses.boxesNear; W.buildHouses = houses.buildNow; }
 
   // per quality: tile error, finest zoom, tree range, radius of the mid-detail trees, radius of the card trees, extra coarseness far away
   const Q = [[0.4, 18, 1400, 200, 150, 0.9], [0.47, 18, 1150, 170, 120, 1.1], [0.56, 17, 950, 140, 90, 1.3], [0.7, 17, 750, 110, 0, 1.6]];

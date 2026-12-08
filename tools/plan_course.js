@@ -33,7 +33,7 @@ export function createPlanner(game) {
     for (let n = 0; n < 4000; n++) {
       let all = true;
       for (let z = z0; z <= z1 + S; z += S) for (let x = x0; x <= x1 + S; x += S) if (!T.requestAround(Math.min(x, x1), Math.min(z, z1), 10)) all = false;
-      if (all) return true;
+      if (all) { if (W.buildHouses) W.buildHouses((x0 + x1) / 2, (z0 + z1) / 2, Math.hypot(x1 - x0, z1 - z0) / 2 + S); return true; }      // (the houses on it too, at once)
       await new Promise(r => setTimeout(r, 50));
     }
     return false;

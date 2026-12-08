@@ -18,6 +18,8 @@ MAPS = {
     'engadin': {
         'core': (2787, 1155, 2799, 1171), 'origin': (46.6025, 9.9597),          # Zuoz
         'spots': [('mezzaun', 2793611, 1160836), ('zuoz', 2793270, 1164217), ('s-chanf', 2795318, 1165366), ('lapunt', 2790900, 1161600), ('madulain', 2791500, 1162600)],
+        # Zuoz as it is built: the solids of swissBUILDINGS3D 2.0 (its tiles) inside this box (world metres: west, north, east, south)
+        'models': {'tiles': ('2023-11_1237-24', '2023-11_1237-42'), 'box': (-900, -900, 1100, 1000)},
     },
     'walensee': {
         'core': (2735, 1217, 2747, 1229), 'origin': (47.1239, 9.3136),          # Walenstadt
@@ -39,6 +41,7 @@ MAP = os.environ.get('MAP', 'jungfrau')
 CORE = MAPS[MAP]['core']
 SPOTS = MAPS[MAP]['spots']
 RESERVOIR = MAPS[MAP].get('reservoir')
+MODELS = MAPS[MAP].get('models')
 LAT0, LON0 = MAPS[MAP]['origin']
 K = math.cos(math.radians(LAT0))      # ground metres per mercator metre
 
