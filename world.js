@@ -12,6 +12,8 @@ import { createHeli } from './heli.js';
 // exit / lz: a named spot of the map's meta.json or [x, z]; turn: board heading relative to the line to the
 // landing field; ledge: length of a rock spur built out from the slope where the mountain has no wall to jump off;
 // heli: instead of an exit on the mountain, a helicopter flying a round ([x, altitude, z], closed) over the named summits
+// (peaks: [name, x, z] and, for a place that is no summit, its sign and how many seconds before it the skip button sets the
+// machine down; the round starts before the first of them)
 // (or, with hover: [x, altitude, z, heading], one that stands in the air at one place)
 export const MAPS = {
   jungfrau: {
@@ -25,8 +27,11 @@ export const MAPS = {
     heli: {
       speed: 68,
       path: [[412, 3230, 3626], [1800, 3310, 3590], [3207, 3420, 3720], [3880, 3420, 3480], [4080, 3390, 2980], [3860, 3340, 2560], [3493, 3300, 2414],
-        [2300, 3220, 2000], [1000, 3180, 2060], [200, 3180, 2330], [-380, 3185, 2800], [-430, 3200, 3280], [-60, 3215, 3570]],
-      peaks: [['Piz Mezzaun', 412, 3626], ['Piz Uter', 3207, 3720], ['Piz Arpiglia', 3493, 2414]],
+        // down across the valley to S-chanf, then up the valley straight at Zuoz (the village lies ahead and below for half a
+        // minute), over its square, and round to the left up the west side of Piz Mezzaun again
+        [3200, 3145, 1500], [2700, 2960, 500], [2450, 2855, -100], [2290, 2785, -490], [1900, 2715, -650], [1000, 2560, -320], [0, 2450, 40],
+        [-900, 2560, 600], [-1500, 2695, 1150], [-1700, 2820, 1900], [-1300, 2955, 2600], [-800, 3065, 3050], [-430, 3140, 3280], [-60, 3215, 3570]],
+      peaks: [['Piz Mezzaun', 412, 3626], ['Piz Uter', 3207, 3720], ['Piz Arpiglia', 3493, 2414], ['Zuoz', 0, 40, '⛪', 22]],
     },
     treeLine: 2380, leafy: 0.06, houses: 'engadin',
     // Zuoz stands as it is built (data/engadin/models.bin: every house in its true shape, San Luzi with its needle of a spire);
@@ -35,8 +40,8 @@ export const MAPS = {
     churches: [{ nave: [1791.4, -998.5], tower: [1805, -1013], h: 40 }],
     // a suit a little better than the usual one (best glide 3.6:1 instead of 2.5:1, hands off 3.3:1): the valley is wide
     suit: { CD0: 0.10, k: 0.193, G0: -0.29 },
-    goLabel: 'Einsteigen', go: 'Heli-Runde über drei Gipfel · Ziel Zuoz',
-    info: ['🚁 Der Heli fliegt mit 245 km/h seine Runde: Piz Mezzaun → Piz Uter → Piz Arpiglia. Spring ab, wo du willst', '🪂 Landung auf der Wiese am Dorfrand von Zuoz (Lichtsäule)', '💦 Inn und Bergseen (Lej da Prastinaun am Piz Uter): unter 3 m taucht ein Fuss ein'],
+    goLabel: 'Einsteigen', go: 'Heli-Runde: drei Gipfel und das Dorf · Ziel Zuoz',
+    info: ['🚁 Der Heli fliegt mit 245 km/h seine Runde: Piz Mezzaun → Piz Uter → Piz Arpiglia → talaufwärts über Zuoz. Spring ab, wo du willst', '🪂 Landung auf der Wiese am Dorfrand von Zuoz (Lichtsäule)', '💦 Inn und Bergseen (Lej da Prastinaun am Piz Uter): unter 3 m taucht ein Fuss ein'],
   },
   walensee: {
     title: 'CHURFIRSTEN · WALENSEE', short: 'Walensee', data: 'data/walensee/', exit: 'sputnik', lz: 'lz_see', turn: -0.33, ledge: 0,

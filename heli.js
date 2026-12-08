@@ -2,7 +2,7 @@ import * as THREE from './vendor/three.module.min.js';
 
 // ============================================================
 //  A helicopter flying its round over the summits: the exit of a map without a wall to jump off.
-//  cfg: { speed, path: [[x, altitude, z], …] (closed), peaks: [[name, x, z], …], lead }
+//  cfg: { speed, path: [[x, altitude, z], …] (closed), peaks: [[name, x, z, sign, seconds], …] (the round starts before the first), lead }
 // ============================================================
 
 const G = 9.81, STEP = 8;                       // the round is tabulated every 8 m
@@ -52,7 +52,8 @@ export function createHeli(scene, cfg) {
     for (let i = 0; i < n; i++) { let s = 0; for (let k = -12; k <= 12; k++) s += raw[(i + k + n) % n]; BK[i] = Math.max(-0.8, Math.min(0.8, s / 25)); }
   }
   const sOf = (x, z) => { let best = 0, bd = 1e18; for (let i = 0; i < n; i++) { const d = (X[i] - x) ** 2 + (Z[i] - z) ** 2; if (d < bd) { bd = d; best = i; } } return best * ds; };
-  const peaks = cfg.peaks.map(([name, x, z]) => ({ name, s: sOf(x, z) })).sort((a, b) => a.s - b.s);
+  const first = sOf(cfg.peaks[0][1], cfg.peaks[0][2]);
+  const peaks = cfg.peaks.map(([name, x, z, icon, sec]) => ({ name, icon: icon || '▲', s: sOf(x, z), lead: (sec || 5) * cfg.speed })).sort((a, b) => a.s - b.s);
 
   // ---------------- the machine (nose towards +z, left side +x, origin in the middle of the cabin) ----------------
   const g = new THREE.Group();
@@ -101,7 +102,7 @@ export function createHeli(scene, cfg) {
   const SEAT = new THREE.Vector3(1.12, -1.46, 0.35);          // on the left skid, below the open door
   const _q = new THREE.Quaternion(), _up = new THREE.Vector3(0, 1, 0), _v = new THREE.Vector3();
   const heli = {
-    group: g, L, speed: cfg.speed, peaks, home: (peaks[0].s - (cfg.lead || 450) + L) % L,
+    group: g, L, speed: cfg.speed, peaks, home: (first - (cfg.lead || 450) + L) % L,
     h: 0, climb: 0, s: 0,
     // put the machine at s metres along its round, flying v m/s; lean: extra nose-down while it gathers speed
     set(s, v = cfg.speed, lean = 0) {
@@ -124,7 +125,13 @@ export function createHeli(scene, cfg) {
     next(s) {
       s = ((s % L) + L) % L;
       let best = null;
-      for (const p of peaks) { const d = (p.s - s + L) % L; if (!best || d < best.d) best = { name: p.name, d, s: p.s }; }
+      for (const p of peaks) { const d = (p.s - s + L) % L; if (!best || d < best.d) best = { name: p.name, icon: p.icon, d, s: p.s }; }
+      return best;
+    },
+    // where the skip button takes the machine from s: a little before the next named place ({ name, s })
+    skip(s) {
+      let best = null;
+      for (const p of peaks) { const d = (((p.s - p.lead - s - 30) % L) + L) % L; if (!best || d < best.d) best = { name: p.name, d, s: (p.s - p.lead + L) % L }; }
       return best;
     },
   };

@@ -452,8 +452,8 @@ loadCourse(MAP.data + 'course.json').then(c => {
 }).catch(() => {});
 $('again').addEventListener('click', () => jump());
 jumpBtn.addEventListener('click', () => { if (state === 'ride') jump(); });
-// skip ahead to five seconds before the next summit
-skipBtn.addEventListener('click', () => { if (state !== 'ride') return; rideS = HELI.next(rideS + HELI.speed * 5 + 30).s - HELI.speed * 5; rideV = HELI.speed; camState.init = false; });
+// skip ahead to a little before the next named place (five seconds before a summit; before Zuoz, the run up the valley)
+skipBtn.addEventListener('click', () => { if (state !== 'ride') return; rideS = HELI.skip(rideS).s; rideV = HELI.speed; camState.init = false; });
 $('toMenu').addEventListener('click', () => {
   stopReplay(); MODE = 'free'; if (HELI) { rideS = HELI.home; rideV = 0; } state = 'menu'; resetPlayer();
   $('end').classList.add('hidden'); $('menu').classList.remove('hidden'); hud.style.display = 'none'; camState.init = false; rideUi(false);
@@ -1228,8 +1228,8 @@ function updateHud(dt) {
   else if (MODE === 'race' && (state === 'fly' || state === 'canopy')) navS.textContent = `Platz ${RS.place || 1}/${RIVALS.n + 1}${GHOST && P.flightT > 6 && !RS.done ? ` · 👻 ${Math.abs(RS.gap) < 0.05 ? '±' : RS.gap > 0 ? '+' : '−'}${Math.abs(RS.gap).toFixed(1)} s` : ''} · ${lzf.name} ${ds}`;
   else if (state === 'ride') {
     const pk = HELI.next(rideS);
-    navS.textContent = `Landeplatz ${ds} · ▲ ${pk.name} in ${Math.round(pk.d / HELI.speed)} s`;
-    skipBtn.textContent = '⏭ ' + HELI.next(rideS + HELI.speed * 5 + 30).name;
+    navS.textContent = `Landeplatz ${ds} · ${pk.icon} ${pk.name} in ${Math.round(pk.d / HELI.speed)} s`;
+    skipBtn.textContent = '⏭ ' + HELI.skip(rideS).name;
   } else navS.textContent = toCrack ? `${ck.name} ${ds} · Eingang ${Math.round(P.pos.y - ck.y)} m tiefer` : `${lzf.name} ${ds} · ${Math.round(P.pos.y).toLocaleString('de-CH')} m ü. M.`;
   vign.style.opacity = (state === 'fly' ? clamp((10 - agl) / 9, 0, 1) * 0.6 : 0).toFixed(2);
 }
