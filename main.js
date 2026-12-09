@@ -5,7 +5,8 @@ import { createCanopy } from './canopy.js';
 import { loadCourse, createRings, createRivals, packTrack, unpack, TARGET_R } from './course.js';
 import { createSpray } from './spray.js';
 import { clamp, lerp, smooth, wrapAngle } from './util.js';
-import { aeroStep, G, AERO } from './aero.js';
+import { aeroStep, G, AERO, pitchFor } from './aero.js';
+import { createGore } from './gore.js';
 import { chuteStep, CHUTE } from './chute.js';
 import { buildWorld, MAPS, MAP, MAP_ID } from './world.js';
 
@@ -256,12 +257,13 @@ function updateLines(dt, speed, intensity) {
 }
 
 // ---------------- audio ----------------
-let ac = null, master, windSrc, windFilter, windGain, noiseBuf, rotorGain = null;
+let ac = null, master, windSrc, windFilter, windGain, noiseBuf, rotorGain = null, gore = null;
 function initAudio() {
   if (ac) { ac.resume(); return; }
   try {
     ac = new (window.AudioContext || window.webkitAudioContext)();
     master = ac.createGain(); master.gain.value = 0.7; master.connect(ac.destination);
+    gore = createGore(ac, master);
     noiseBuf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate);
     const d = noiseBuf.getChannelData(0);
     let last = 0;
@@ -305,7 +307,7 @@ function tone(freq, dur, type = 'sine', vol = 0.15, delay = 0) {
 const sfx = {
   whoosh: () => burst(0.5, 2500, 400, 0.5),
   open: () => { burst(0.25, 300, 1200, 0.6); setTimeout(() => burst(0.5, 900, 150, 0.7, 'lowpass'), 200); },
-  crash: () => { burst(0.8, 600, 60, 1.0, 'lowpass'); tone(60, 0.5, 'sine', 0.5); },
+  crash: (v, wet) => { burst(0.8, 600, 60, 0.6, 'lowpass'); if (gore) gore.impact(v, wet); else tone(60, 0.5, 'sine', 0.5); },
   land: () => burst(0.3, 400, 80, 0.6, 'lowpass'),
   flap: () => burst(0.22, 260, 110, 0.5, 'lowpass'),
   splash: () => { burst(0.45, 2600, 900, 0.55); burst(0.7, 700, 180, 0.45, 'lowpass'); },
@@ -484,12 +486,12 @@ const ragGround = (x, z) => groundOrWater(x, z) - (isWater(x, z) ? 0.7 : 0);
 function crash(cause, ob = null, solid = !!ob) {
   if (state === 'crashed') return;
   state = 'crashed'; stateT = 0; P.cause = cause; P.ended = false;
-  shake = 1.5; sfx.crash();
-  chuteBtn.style.display = 'none'; hint('');
   const wet = isWater(P.pos.x, P.pos.z);
+  shake = 1.5; sfx.crash(P.vel.length(), wet); P.thudT = 0;
+  chuteBtn.style.display = 'none'; hint('');
   for (let i = 0; i < 60; i++) {
     spawn(P.pos.x, P.pos.y + 1, P.pos.z, P.vel.x * 0.3 + sr(-8, 8), sr(3, 14), P.vel.z * 0.3 + sr(-8, 8), sr(0.8, 1.8), sr(0.3, 1),
-      wet ? pick(['#ffffff', '#dff3ff', '#bfe3f5']) : pick(['#8b6b4a', '#6f8f4a', '#a08a6a', SUIT, WING]));
+      wet ? pick(['#ffffff', '#dff3ff', '#bfe3f5']) : i % 3 ? pick(['#8b6b4a', '#6f8f4a', '#a08a6a', SUIT, WING]) : pick(['#7a0f12', '#a3161b', '#5c0a0c']));
   }
   // from here the pilot is a rag doll: he keeps the speed he had and the terrain does the rest
   rig.position.copy(P.pos);
@@ -509,7 +511,7 @@ function crashStep(dt) {
     if (hit > 3) {
       const wet = isWater(R.cx, R.cz), gy = groundOrWater(R.cx, R.cz);
       for (let i = Math.min(14, Math.round(hit * 0.6)); i > 0; i--) spawn(R.cx + sr(-0.8, 0.8), gy + 0.3, R.cz + sr(-0.8, 0.8), sr(-3, 3), sr(1, 3 + hit * 0.25), sr(-3, 3), sr(0.5, 1.1), sr(0.2, 0.55), wet ? pick(['#ffffff', '#dff3ff']) : pick(['#cfc6b4', '#a89a84', '#e6e2d8', '#8b7d68']), -7);
-      if (hit > 9) { shake = Math.max(shake, Math.min(0.8, hit * 0.04)); sfx.land(); }
+      if (hit > 9) { shake = Math.max(shake, Math.min(0.8, hit * 0.04)); if (stateT - P.thudT > 0.15) { P.thudT = stateT; if (gore) gore.tumble(hit); else sfx.land(); } }
     }
     RAG_REC.push({ t: stateT, p: R.p.slice() });
   }
@@ -689,8 +691,7 @@ function autopilot() {
     let gam = Math.atan2(w[1] - P.pos.y, la);
     gam = Math.max(gam, P.gam - 0.07); gam = Math.min(gam, GBG + (P.V - 51) * 0.03); if (P.V < 42) gam = Math.min(gam, GBG - 0.07);
     for (const tt of [0, 0.15, 0.4, 0.8, 1.3, 1.9, 2.6]) { const d = tt * P.V; gam = Math.max(gam, Math.atan2(groundOrWater(P.pos.x + Math.sin(P.h) * d, P.pos.z + Math.cos(P.h) * d) + 12 - P.pos.y, Math.max(d, 12))); }
-    const x = gam - (AERO.G0 - 0.35 * (1 - smooth(40, 58, P.V)));
-    return { roll: clamp(-wrapAngle(Math.atan2(p[0] - P.pos.x, p[2] - P.pos.z) - P.h) * 2.6, -1, 1), pitch: P.armed ? clamp(x >= 0 ? x / 0.9 : x / 0.6, -1, 1) : 0 };
+    return { roll: clamp(-wrapAngle(Math.atan2(p[0] - P.pos.x, p[2] - P.pos.z) - P.h) * 2.6, -1, 1), pitch: P.armed ? pitchFor(P.V, gam) : 0 };
   }
   const dT = Math.hypot(P.pos.x - TX, P.pos.z - TZ), hT = P.pos.y - groundH(TX, TZ);
   let desired = Math.atan2(TX - P.pos.x, TZ - P.pos.z);
@@ -1134,7 +1135,7 @@ function updateCamera(dt) {
     // camera rides close behind the flier: only its direction is smoothed, so the flier never runs away
     if (camState.h === undefined) { camState.h = P.h; camState.g = P.gamma; }
     camState.h += wrapAngle(P.h - camState.h) * (1 - Math.exp(-dt * 4));
-    camState.g = lerp(camState.g, Math.max(P.gamma, -0.9), 1 - Math.exp(-dt * 4));
+    camState.g = lerp(camState.g, Math.max(P.gamma, -1.3), 1 - Math.exp(-dt * 4));
     const ch = Math.cos(camState.g);
     const dx = Math.sin(camState.h) * ch, dy = Math.sin(camState.g), dz = Math.cos(camState.h) * ch;
     const back = 4.6 + P.V * 0.012;

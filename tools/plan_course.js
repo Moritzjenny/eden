@@ -5,7 +5,7 @@
 // point ahead on the line, holds its height as far as the suit can, and stays clear of the ground, the trees and the houses.
 // Then he flares, pulls and steers the canopy into the landing circle. The rings go where the parcours pilot passed; each
 // rival is a recorded flight from the exit to the touchdown. (He can also find his own way by a fan of headings: legs `to`, `home`.)
-import { aeroStep, AERO, G } from '../aero.js';
+import { aeroStep, AERO, G, pitchFor as pitchOf } from '../aero.js';
 import { clamp, lerp, smooth, wrapAngle } from '../util.js';
 
 const DT = 1 / 30;
@@ -41,7 +41,7 @@ export function createPlanner(game) {
   };
 
   // the finger input that makes the suit fly the path angle gam (inverse of aero.js)
-  const pitchFor = (V, gam) => { const x = gam - (AERO.G0 - 0.35 * (1 - smooth(40, 58, V))); return clamp(x >= 0 ? x / 0.9 : x / 0.6, -1, 1); };
+  const pitchFor = pitchOf;
   // how a good pilot holds a line: aims at the wanted height a second ahead, but never asks for a flatter path than the suit
   // can hold at its speed, dives no further once he is as fast as he wants to be, and stays clear of everything ahead
   function coursePitch(st, y, wantAhead, la, floors, o) {
