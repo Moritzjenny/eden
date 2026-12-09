@@ -261,7 +261,7 @@ function updateLines(dt, speed, intensity) {
 }
 
 // ---------------- audio ----------------
-let ac = null, master, windSrc, windFilter, windGain, noiseBuf, rotorGain = null, gore = null;
+let ac = null, master, windSrc, windFilter, windGain, noiseBuf, rotorGain = null, gore = null, burnGain = null, trainGain = null, trainFilter = null;
 function initAudio() {
   if (ac) { ac.resume(); return; }
   try {
@@ -276,7 +276,15 @@ function initAudio() {
     windFilter = ac.createBiquadFilter(); windFilter.type = 'bandpass'; windFilter.frequency.value = 400; windFilter.Q.value = 0.7;
     windGain = ac.createGain(); windGain.gain.value = 0;
     windSrc.connect(windFilter); windFilter.connect(windGain); windGain.connect(master); windSrc.start();
-    if (HELI) {
+    if (HELI && HELI.kind === 'balloon') {
+      // the balloon: silence but for the burner's roar now and then (rotorGain carries the distance)
+      rotorGain = ac.createGain(); rotorGain.gain.value = 0; rotorGain.connect(master);
+      burnGain = ac.createGain(); burnGain.gain.value = 0; burnGain.connect(rotorGain);
+      const src = ac.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
+      const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900;
+      const bp = ac.createBiquadFilter(); bp.type = 'peaking'; bp.frequency.value = 180; bp.gain.value = 9;
+      src.connect(lp); lp.connect(bp); bp.connect(burnGain); src.start();
+    } else if (HELI) {
       // the helicopter: low noise chopped by the blades, and the turbine's whine
       rotorGain = ac.createGain(); rotorGain.gain.value = 0; rotorGain.connect(master);
       const src = ac.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
@@ -290,6 +298,17 @@ function initAudio() {
       const wf = ac.createBiquadFilter(); wf.type = 'bandpass'; wf.frequency.value = 900; wf.Q.value = 2;
       const wg = ac.createGain(); wg.gain.value = 0.035;
       whine.connect(wf); wf.connect(wg); wg.connect(rotorGain); whine.start();
+    }
+    if (W.rail) {
+      // the train: a low rumble with the beat of the wheels over the rail joints
+      trainGain = ac.createGain(); trainGain.gain.value = 0; trainGain.connect(master);
+      trainFilter = ac.createBiquadFilter(); trainFilter.type = 'lowpass'; trainFilter.frequency.value = 320;
+      const src = ac.createBufferSource(); src.buffer = noiseBuf; src.loop = true; src.playbackRate.value = 0.7;
+      const beat = ac.createGain(); beat.gain.value = 0.7;
+      const lfo = ac.createOscillator(); lfo.type = 'square'; lfo.frequency.value = 1.6;
+      const depth = ac.createGain(); depth.gain.value = 0.3;
+      lfo.connect(depth); depth.connect(beat.gain);
+      src.connect(trainFilter); trainFilter.connect(beat); beat.connect(trainGain); src.start(); lfo.start();
     }
   } catch (e) { ac = null; }
 }
@@ -318,6 +337,8 @@ const sfx = {
   hiss: k => burst(0.2, 3400, 2300, 0.1 + 0.14 * k, 'highpass'),
   ding: () => { tone(880, 0.15, 'square', 0.08); tone(1320, 0.25, 'square', 0.08, 0.1); },
   win: () => [523, 659, 784, 1046].forEach((f, i) => tone(f, 0.3, 'square', 0.1, i * 0.13)),
+  // the train's two-tone horn, as loud as the train is near
+  horn: k => { if (k < 0.01) return; const v = Math.min(0.16, 0.05 + 0.2 * k); for (const [f, d, at] of [[370, 0.55, 0], [466, 0.55, 0], [311, 0.9, 0.62], [392, 0.9, 0.62]]) tone(f, d, 'sawtooth', v * 0.5, at); },
 };
 
 // ---------------- input ----------------
@@ -394,6 +415,7 @@ function resetPlayer() {
     cst: 0, cstT: 0, cs: 0, sto: 0, cb: 0, cbv: 0, front: 0, tog: 0, bu: 0, ct: 0, lift: G, inSpiral: false, omega: 0, gload: 1, flapT: 0, camH: undefined,
     ringPts: 0, ringsEnd: false, raceBonus: 0, ghostBonus: 0, dam: 0, damH: 999, damV: 0 });
   if (W.dam) W.dam.touch.off = false;
+  if (W.rail) W.rail.reset();
   if (RINGS) { RINGS.reset(); RINGS.show(MODE === 'rings'); }
   if (RS.newGhost) { setGhost(RS.newGhost); RS.newGhost = null; }
   if (GHOST) GHOST.i = 0;
@@ -453,7 +475,7 @@ loadCourse(MAP.data + 'course.json').then(c => {
   COURSE = c; RINGS = createRings(scene, c.rings); RIVALS = createRivals(scene, c.bots, { heli: HELI, groundH });
   try { setGhost(JSON.parse(localStorage.getItem(GHOST_KEY))); } catch (e) {}
   $('goRings').disabled = $('goRace').disabled = false;
-  $('goRings').querySelector('small').textContent = c.rings.length + ' Ringe am Fels';
+  $('goRings').querySelector('small').textContent = c.rings.length + (MAP.ringsSub || ' Ringe am Fels');
   const m = params.get('mode');
   if (AUTO && (m === 'rings' || m === 'race')) startMode(m);
 }).catch(() => {});
@@ -821,6 +843,10 @@ function step(dt) {
     heliPose(state === 'menu' ? 0 : (1 - rideV / HELI.speed) * 0.3);
     if (state === 'menu' || state === 'ride' || state === 'exit') { P.pos.set(START.x, START.y, START.z); P.h = START.h; P.V = rideV; }
   }
+  if (W.rail && !replay.active) {
+    const ev = W.rail.update(dt, { flying: state === 'fly' || state === 'canopy', x: P.pos.x, z: P.pos.z, vx: P.vel.x, vz: P.vel.z });
+    if (ev.horn !== undefined) { sfx.horn(W.rail.loudness(camera.position) * 3); if (state === 'fly') { toast('🚂 Die RhB kommt!'); toastCool = 1.2; } }
+  }
   if (state === 'ride') {
     if (AUTO && stateT > RIDE_T) jump();
     return;
@@ -959,12 +985,14 @@ function step(dt) {
     const dy = P.pos.y - wy;
     if (Math.abs(dy) < 1.4) hitLine = w.hit || 'Stromleitung';
     else if (state === 'fly' && !P.nearIds.has(w.key)) {
-      if (dy < 0 && (!w.under || dy > -40)) { P.nearIds.add(w.key); bonus(w.under ? 250 : 200, w.under || 'UNTER DER LEITUNG DURCH!'); }
+      if (dy < 0 && (!w.under || dy > -(w.uy || 40))) { P.nearIds.add(w.key); bonus(w.under ? 250 : 200, w.under || 'UNTER DER LEITUNG DURCH!'); }
       else if (dy > 0 && dy < 10) { P.nearIds.add(w.key); bonus(w.over ? 100 : 80, w.over || 'KNAPP ÜBER DER LEITUNG!'); }
     }
   }
   // cable cars, their masts and stations, the rack railway and its bridges
   if (W.lifts) { const h = W.lifts.check(prevX, prevY, prevZ, P.pos.x, P.pos.y, P.pos.z, state === 'fly', P.nearIds, bonus); if (h) hitLine = h; }
+  // the viaduct, its arches, the train on it, the overhead line's masts
+  if (W.rail) { const h = W.rail.check(prevX, prevY, prevZ, P.pos.x, P.pos.y, P.pos.z, state === 'fly', P.nearIds, bonus); if (h) hitLine = h; }
 
   // traffic
   if (agl < 30) {
@@ -1020,7 +1048,7 @@ function step(dt) {
     }
     // UI prompts
     chuteBtn.style.display = P.flightT > 4 ? 'block' : 'none';
-    const late = lzDist() < 650;
+    const late = lzDist() < (MAP.late || 650);                       // (Landwasser: not yet at the viaduct, 420 m before the field)
     chuteBtn.classList.toggle('urgent', late && P.V * 3.6 < 130);
     if (P.stall && !late) hint('⚠️ STRÖMUNGSABRISS – nicht ziehen!');
     else if (late && agl < 320) hint('⬇️ Jetzt hochziehen (Flare), dann 🪂');
@@ -1257,7 +1285,7 @@ let paused = false;
 function recordSample(agl) {
   const c = state === 'canopy' ? P.canopyT : 0;
   REC.push({ t: P.flightT, x: P.pos.x, y: P.pos.y, z: P.pos.z, h: P.h, g: P.gamma, b: P.bank, pin: P.pin || 0, st: !!P.stall, aoa: P.aoa, agl, V: P.V, rs: P.steer, fl: P.flail, wt: P.wt, wd: P.wd, wk: P.wk, cs: P.cs,
-    c, br: P.brake, fr: P.front, so: P.cst ? 0 : P.sto, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz });
+    c, br: P.brake, fr: P.front, so: P.cst ? 0 : P.sto, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz, tr: W.rail ? W.rail.snap() : null });
 }
 function sampleAt(t, out) {
   let lo = 0, hi = REC.length - 1;
@@ -1269,6 +1297,7 @@ function sampleAt(t, out) {
   out.wk = a.wk;
   for (const k of ['x', 'y', 'z', 'g', 'b', 'pin', 'aoa', 'agl', 'V', 'rs', 'fl', 'wt', 'wd', 'cs', 'c', 'br', 'fr', 'so', 'ro', 'sx', 'sz', 'bx', 'bz']) out[k] = lerp(a[k], b[k], f);
   if (!a.c) out.c = 0;                // the pull itself is a cut, not a blend
+  if (a.tr) out.tr = a.tr.map((v, i) => (v >= 0 && b.tr[i] >= 0 ? lerp(v, b.tr[i], f) : v));
   out.h = a.h + wrapAngle(b.h - a.h) * f;
   return out;
 }
@@ -1458,6 +1487,7 @@ function replayUpdate(dt) {
     c = replay.clips[replay.i];
   }
   const a = sampleAt(replay.t, replay.cur);
+  if (W.rail) W.rail.show(a.tr);
   replay.gutsT = c.crash && replay.t >= c.hit ? replay.t - c.hit : -1;
   if (c.crash && replay.t > c.hit && RAG_REC.length) {
     // after the impact: the tumble as it happened
@@ -1552,7 +1582,9 @@ function frame(now) {
     const v = replay.active ? (replay.cur.V || 0) * 0.7 : paused ? 0 : state === 'fly' ? P.V : state === 'canopy' ? P.V * 0.6 : 0;
     windFilter.frequency.setTargetAtTime(250 + v * 18, t, 0.1);
     windGain.gain.setTargetAtTime(Math.min(0.9, v * 0.008 + flyIntensity * 0.35), t, 0.1);
-    if (rotorGain) { const d = camera.position.distanceTo(HELI.group.position); rotorGain.gain.setTargetAtTime(state === 'menu' ? 0 : 0.5 / (1 + d * d / 3600), t, 0.15); }
+    if (rotorGain) { const d = camera.position.distanceTo(HELI.group.position); rotorGain.gain.setTargetAtTime(state === 'menu' && !burnGain ? 0 : 0.5 / (1 + d * d / 3600), t, 0.15); }
+    if (burnGain) burnGain.gain.setTargetAtTime(HELI.burn ? 1.3 : 0, t, HELI.burn ? 0.05 : 0.25);
+    if (trainGain) { const k = paused ? 0 : W.rail.loudness(camera.position); trainGain.gain.setTargetAtTime(Math.min(0.8, k * 1.6), t, 0.2); trainFilter.frequency.setTargetAtTime(200 + 500 * Math.min(1, k * 3), t, 0.2); }
   }
 
   sun.position.copy(rig.position).add(SUN_OFF);

@@ -4,6 +4,8 @@ import { buildForest } from './forest.js';
 import { loadBuildings } from './buildings.js';
 import { createHeli } from './heli.js';
 import { loadLifts } from './lifts.js';
+import { createBalloon } from './balloon.js';
+import { loadRail } from './rhb.js';
 
 // ============================================================
 //  The world: a real piece of the Alps (swisstopo elevation + aerial photos), the trees and houses
@@ -87,6 +89,20 @@ export const MAPS = {
       '🚡 Die Seilbahnen fahren: Seile, Masten, Gondeln und die Gornergratbahn sind echte Hindernisse – unten durch oder knapp vorbei gibt Punkte',
       '🪂 Landung auf der Wiese an der Vispa, gleich neben der Talstation (Lichtsäule) – Achtung, Seile im Anflug!'],
   },
+  landwasser: {
+    title: 'LANDWASSERVIADUKT · FILISUR', short: 'Landwasser', data: 'data/landwasser/', lz: [-295, 295], lzName: 'Wiese an der Landwasser', late: 300,
+    // the balloon stands in the still morning air over the Landwasser gorge, 1.4 km up the valley from the viaduct, its front to it
+    heli: { balloon: true, hover: [1150, 1950, -760, -0.987], name: 'Ballon', menuCam: [-16, -9, -30, 18, 14, 40], rideCam: [3, 6, -24, 0, -14, 40] },
+    // the Albula line (rail.json): the viaduct, its train, the overhead line; 'viadukt' is the spot it is loaded around
+    rail: 'viadukt',
+    treeLine: 2150, leafy: 0.3, houses: 'engadin',
+    suit: { CD0: 0.10, k: 0.193, G0: -0.29 },
+    goLabel: 'Einsteigen', go: 'Ballon → Landwasserschlucht → durch den Bogen',
+    info: ['🎈 Absprung aus dem Heissluftballon, 800 m über der Landwasserschlucht, 1,4 km vor dem Viadukt',
+      '🌉 Flieg durch einen Bogen (65 m hoch, 20 m weit) – am besten den dritten, über dem Fluss. Die RhB fährt drüber, wenn du kommst: unter dem Zug durch = grosser Bonus',
+      '🪂 Landung auf der Wiese 400 m hinter dem Viadukt (Lichtsäule): Tempo aus dem Sturzflug mitnehmen, flach über den Fluss, dann öffnen'],
+    ringsSub: ' Ringe · durch den Bogen',
+  },
 };
 export const MAP_ID = (() => {
   let q = null, s = null;
@@ -122,7 +138,7 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
   // the fine elevation around the exit and the landing field has to be there before anybody stands on it
   const hv = MAP.heli && MAP.heli.hover;
   { let q = null; try { q = new URLSearchParams(location.search).get('hover'); } catch (e) {} if (hv && q) q.split(',').forEach((v, i) => { hv[i] = +v; }); }      // (for trying other places)
-  const heli = W.heli = !MAP.heli ? null : createHeli(scene, !hv ? MAP.heli :
+  const heli = W.heli = !MAP.heli ? null : MAP.heli.balloon ? createBalloon(scene, MAP.heli) : createHeli(scene, !hv ? MAP.heli :
     { speed: 60, lead: 1, path: [0, 1, 2, 3].map(i => [hv[0] + Math.sin(i * Math.PI / 2) * 400, hv[1], hv[2] + 400 - Math.cos(i * Math.PI / 2) * 400]), peaks: [[MAP.heli.name, hv[0], hv[2]]] });
   if (hv) heli.place(hv[0], hv[1], hv[2], hv[3]);
   const [ex, ez] = heli ? [heli.group.position.x, heli.group.position.z] : S[MAP.exit] || MAP.exit, [lx, lz] = S[MAP.lz] || MAP.lz;
@@ -139,8 +155,12 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     W.syncExit();
     W.fromExit = (o, px, py, pz) => { const fx = Math.sin(START.h), fz = Math.cos(START.h); return o.set(START.x + px * fz + pz * fx, START.y + py, START.z - px * fx + pz * fz); };
     // menu: the machine waits in a hover, seen from below and behind (it shows against the sky, above the title); ride: from behind, looking ahead and down
-    W.menuCam = (a, pos, look) => { W.fromExit(pos, 14 + Math.sin(a) * 3, -13, -24); W.fromExit(look, -25, -17.5, 36); };
-    W.rideCam = (pos, look) => { W.fromExit(pos, 2, 7, -27); W.fromExit(look, 2, -12, 40); };
+    // (a map can frame it otherwise: heli.menuCam / heli.rideCam = [camera x, y, z, look x, y, z] in that frame)
+    const mc = MAP.heli.menuCam, rc = MAP.heli.rideCam;
+    W.menuCam = mc ? (a, pos, look) => { W.fromExit(pos, mc[0] + Math.sin(a) * 3, mc[1], mc[2]); W.fromExit(look, mc[3], mc[4], mc[5]); }
+      : (a, pos, look) => { W.fromExit(pos, 14 + Math.sin(a) * 3, -13, -24); W.fromExit(look, -25, -17.5, 36); };
+    W.rideCam = rc ? (pos, look) => { W.fromExit(pos, rc[0], rc[1], rc[2]); W.fromExit(look, rc[3], rc[4], rc[5]); }
+      : (pos, look) => { W.fromExit(pos, 2, 7, -27); W.fromExit(look, 2, -12, 40); };
     W.startFlag = new THREE.Object3D();
   } else {
     // ---------------- exit: a board over the edge ----------------
@@ -274,6 +294,15 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     beam.position.set(x, groundH(x, z) + h / 2, z); beam.renderOrder = 2;
     scene.add(beam);
     return beam;
+  }
+
+  // ---------------- the railway: viaducts, the train ----------------
+  // (the fine elevation under the viaduct first: its piers are founded on it)
+  if (MAP.rail) {
+    const [vx, vz] = S[MAP.rail] || [0, 0];
+    await until(() => T.requestAround(vx, vz, 700));
+    const rail = await loadRail(W, MAP.data);
+    if (rail) { W.rail = rail; W.wires = rail.wires; W.noTree = rail.noTree; }
   }
 
   // ---------------- trees ----------------

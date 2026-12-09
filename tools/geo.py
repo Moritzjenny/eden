@@ -46,6 +46,19 @@ MAPS = {
         # cable cars (all of swissTLM3D in the map) and the Gornergrat railway: from its station in Zermatt to the top
         'lifts': {'rail': {'name': 'Gornergratbahn', 'rack': '2', 'from': (2624420, 1096230), 'to': (2626930, 1092460)}},
     },
+    'landwasser': {
+        'core': (2766, 1166, 2778, 1178), 'origin': (46.68086, 9.67598),          # the Landwasser viaduct
+        # the viaduct (its ends: on the abutment by Schmitten, at the portal of the Landwasser tunnel in the cliff), the villages
+        'spots': [('viadukt', 2771154, 1172400), ('via0', 2771090, 1172411), ('via1', 2771205, 1172368), ('filisur', 2771945, 1171548),
+                  ('schmitten', 2770908, 1173031), ('wiesen', 2773744, 1175003), ('muchetta', 2775467, 1176499)],
+        # the Albula line from Filisur station westwards over the viaduct to the edge of the map (bake_rail.py). The viaduct:
+        # the three corners of its pieces in swissTLM3D (on the abutment, on the curve, at the portal), the south portal of the
+        # Landwasser tunnel; how far the curve is kept into the tunnel and on towards Schmitten, where its ends stand (metres
+        # from the corners: the abutment's face west of the first, the cliff at the last)
+        'rail': {'from': (2771700, 1171800), 'to': (2767150, 1170700), 'via': [(2771154, 1172410)],
+                 'viaduct': {'pts': [(2771090.0, 1172411.0), (2771154.0, 1172410.0), (2771205.0, 1172368.0)], 'south': (2771147, 1172174),
+                             'into': 40, 'before': 12, 'abut': 3, 'cliff': 1, 'abut_ground': 6}},
+    },
 }
 MAP = os.environ.get('MAP', 'jungfrau')
 CORE = MAPS[MAP]['core']

@@ -22,6 +22,17 @@ const DIX = (() => {
   return [{ fixed: [P(1320, 689), P(443, 72), P(360, 36), P(300, 17), P(250, 9), P(205, 7), P(160, 11), P(110, 24), P(60, 41), P(20, 54), P(-12, 58), P(-60, 36)], win: 30 },
     { start: [...P(-110, 0), 3.058] }];
 })();
+// Landwasser: out of the balloon (800 m over the gorge) in a long steep dive along the gorge of the Landwasser, high over its
+// rims, for speed: the suit does not zoom, what carries him to the meadow behind the viaduct is the speed he brings through the
+// arch. Pulled out over the last bend, through the arch over the river (10.2, -5.7: its crown 1050 m, the springing 1040 m,
+// the river 987 m) square to the viaduct, and level over the trees by the river, turning towards the meadow, giving the speed
+// away. The canopy at 35 m over the meadow, 80 m out
+const LWA = [{ fixed: [[900, 1672, -560], [860, 1615, -470], [850, 1562, -380], [770, 1497, -300], [640, 1414, -240], [520, 1337, -185], [400, 1262, -135],
+  [290, 1196, -105], [220, 1153, -88], [160, 1116, -74], [104, 1083, -70], [64, 1061, -52], [33, 1046, -30], [10.2, 1038, -5.7], [-8, 1037, 30], [-40, 1036, 75],
+  [-90, 1036, 125], [-150, 1036, 180], [-210, 1036, 228]], win: 30 }];
+// (the pilots of these lines: on the line through the arch, not what lies straight ahead while turning into it; after it a zoom
+//  that only a slow target speed lets them fly; and no racer's late pull: the meadow lies above the river they come in over)
+const LWP = { lineOnly: 1, VT: 36, vPull: 0 };
 const bot = (k, dp, end, o = {}) => Object.assign({}, RIVALS[k], { dp, end }, o);
 // The three rivals are three classes. Rot, the ace: the fastest line the terrain allows, in low and fast over the field, and
 // the canopy out at the last moment, at whatever speed (vPull). Blau: fast, with some of the terrain on the way, a short
@@ -85,6 +96,19 @@ module.exports = {
       bot(0, FAST, END_ACE, { seat: [-1, 0.6, 4, 1], lane: -14, land: [-3, 2], pilot: ACE }),
       bot(1, MID, END_MID, { seat: [1, 1.3, 6, 1], lane: 14, land: [3, -3], pilot: PRO }),
       bot(2, EASY, END_EASY, { seat: [-1, -1.1, 8, 1], lane: -28, land: [1, 4], legs: DIX, pilot: AMA }),
+    ],
+  },
+  // Landwasser: out of the balloon down the gorge of the Landwasser, through the third arch of the viaduct (the one over the river,
+  // rhb.js PASS_ARCH) and out over the river to the meadow; the line ends just behind the viaduct, the rest is the canopy's.
+  // Rot and Blau go through the arch, Grün (for the view) over the viaduct.
+  landwasser: {
+    hover: [1150, 1950, -760, -0.987],
+    box: [-700, -1100, 1500, 600], speeds: [52, 60, 68, 75, 82, 90, 100],
+    ring: { dp: { cmin: 12, agl: 22, fade: 80, wp: 1, wl: 0.12, wturn: 10 }, end: { rl0: 60, rl1: 160, dmin: 250, dmax: 500 }, gap: 4, legs: LWA, marksAt: [[10.2, -5.7, 7.5]], pilot: { tol: 12, agl: 24, sag: 45, aglFlare: 40, aglPull: 30, lineOnly: 1, VT: 36 } },
+    bots: [
+      bot(0, FAST, END_ACE, { lane: -10, land: [-3, 2], legs: LWA, pilot: Object.assign({}, ACE, LWP, { aglFlare: 30, aglPull: 25 }) }),
+      bot(1, MID, END_MID, { lane: 14, land: [3, -3], margin: 60, legs: LWA, pilot: Object.assign({}, PRO, LWP, { aglFlare: 70, aglPull: 50 }) }),
+      bot(2, EASY, END_EASY, { lane: 10, land: [1, 4], pilot: Object.assign({}, AMA, { vPull: 0, aglFlare: 40, aglPull: 30 }) }),
     ],
   },
 };

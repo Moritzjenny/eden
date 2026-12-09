@@ -300,6 +300,7 @@ export function buildForest(W, T, MAP = {}) {
     const x = T.CX0 + (ci + 0.12 + 0.76 * r1) * CELL, z = T.CZ0 + (cj + 0.12 + 0.76 * r2) * CELL;
     const y = T.heightAt(x, z);
     if (y > TREE_LINE) return false;                                                       // above the tree line: artefacts of the height model on rock
+    if (W.noTree && W.noTree(x, z)) return false;                                         // (where a viaduct stands)
     const sl = Math.hypot(T.heightAt(x + 4, z) - T.heightAt(x - 4, z), T.heightAt(x, z + 4) - T.heightAt(x, z - 4)) / 8;
     if (sl > 1.45) return false;                                                      // nothing stands in a wall
     let h = c * 0.25 * (0.78 + 0.4 * r3);

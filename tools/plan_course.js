@@ -26,6 +26,7 @@ export function createPlanner(game) {
       if (Math.abs(lx) < b.hx + pad && Math.abs(lz) < b.hz + pad) f = Math.max(f, b.y + b.hy + 2);
     }
     if (W.lifts) f = Math.max(f, W.lifts.floorAt(x, z, pad));          // cable cars: over their ropes, masts and stations
+    if (W.rail) f = Math.max(f, W.rail.floorAt(x, z, pad));            // the viaduct (but for the arch flown through), the overhead line
     return f;
   };
   // the fine elevation (and with it the trees) of a box; resolves when it is all there
@@ -173,6 +174,7 @@ export function createPlanner(game) {
       if (Math.abs(lx) < b.hx + 0.8 + m && Math.abs(lz) < b.hz + 0.8 + m && Math.abs(s.y - b.y) < b.hy + 0.8 + m) hit = b.kind;
     }
     if (W.lifts) hit = W.lifts.hitAt(s.x, s.y, s.z, m) || hit;
+    if (W.rail) hit = W.rail.hitAt(s.x, s.y, s.z, m) || hit;
     return hit;
   }
 
@@ -213,15 +215,18 @@ export function createPlanner(game) {
         const p = at(lineS + la), w = at(lineS + Math.max(25, s.st.V));
         roll = clamp(-wrapAngle(Math.atan2(p[0] - s.x, p[2] - s.z) - s.h) * 2.6, -1, 1);
         // what lies ahead for the next three seconds: straight on, and along the line
+        // (lineOnly: a line threaded through a gap, the arch of a viaduct: only what lies on the line counts, not what is
+        //  straight ahead while he is still turning into it)
+        const oo = Object.assign({}, o, leg.o || {});
         const floors = [[0, floorAt(s.x, s.z)]];
         for (const tt of [0.15, 0.4, 0.8, 1.3, 1.9, 2.6]) {
           const a = tt * s.st.V, q = at(lineS + a);
-          floors.push([a, Math.max(floorAt(s.x + Math.sin(s.h) * a, s.z + Math.cos(s.h) * a), tt > 0.5 ? floorAt(q[0], q[2]) : -1e9)]);
+          floors.push([a, oo.lineOnly ? floorAt(q[0], q[2]) : Math.max(floorAt(s.x + Math.sin(s.h) * a, s.z + Math.cos(s.h) * a), tt > 0.5 ? floorAt(q[0], q[2]) : -1e9)]);
         }
         // the height to hold: the line's, or (sag) as close to the ground as agl, down to sag metres below the line
-        const oo = Object.assign({}, o, leg.o || {});
         const want = oo.sag ? Math.max(floorAt(w[0], w[2]) + oo.agl, w[1] - oo.sag) : w[1];
         pitch = s.st.armed ? coursePitch(s.st, s.y, want, Math.max(25, s.st.V), floors, oo) : 0;
+        if (o.trace) o.trace.push([+s.t.toFixed(2), Math.round(s.x), Math.round(s.y), Math.round(s.z), Math.round(want), +pitch.toFixed(2), +s.st.gam.toFixed(2), Math.round(s.st.V), s.st.armed ? 1 : 0, floors.map(f => Math.round(f[1])).join('/')]);
       } else {
         const tg = leg.home ? lzT : { x: leg.to[0], z: leg.to[1], y: leg.y };
         const D = Math.hypot(tg.x - s.x, tg.z - s.z);
@@ -275,7 +280,8 @@ export function createPlanner(game) {
         // on a straight slope down to where he will pull, at the height he holds over the ground
         // (flatter than his best glide only as long as he has speed to pay for it)
         let gam = Math.min(clamp(Math.atan2(yLZ + hold + 4 - s.y, Math.max(50, d - 90)), -0.6, 0.05), GBG + (s.st.V - 50) * 0.03);
-        for (const a of [15, 40, 70, 110, 160]) gam = Math.max(gam, Math.atan2(floorAt(s.x + Math.sin(s.h) * a, s.z + Math.cos(s.h) * a) + hold - s.y, a));
+        // (over ground lower than the field, a river before it, he holds his height over the field: it is where he is going)
+        for (const a of [15, 40, 70, 110, 160]) gam = Math.max(gam, Math.atan2(Math.max(floorAt(s.x + Math.sin(s.h) * a, s.z + Math.cos(s.h) * a), yLZ) + hold - s.y, a));
         rec(s, out);
         suitStep(s, steer(dx, dz), pitchFor(s.st.V, gam));
         if (hit = hitAt(s)) return { S: out, hit, landed: false };
@@ -377,7 +383,7 @@ export function createPlanner(game) {
     const marks = (o.marks || []).slice().sort((a, b) => a.t - b.t);
     let t = first;
     while (t < tEnd - 1.5) {
-      const m = marks.find(m => Math.abs(m.t - t) < gap * 0.45);
+      const m = marks.find(m => !m.used && m.t < t + gap * 0.55);         // (a mark between two rings takes the place of the next)
       if (m) { put(m.t, m.r || 10, m.label); t = m.t + gap; m.used = true; } else { put(t, o.r || 11.5); t += gap; }
     }
     put(tEnd, o.rEnd || 16, 'Ziel');
