@@ -7,6 +7,7 @@ import { createSpray } from './spray.js';
 import { clamp, lerp, smooth, wrapAngle } from './util.js';
 import { aeroStep, G, AERO, pitchFor } from './aero.js';
 import { createGore } from './gore.js';
+import { createGuts } from './guts.js';
 import { chuteStep, CHUTE } from './chute.js';
 import { buildWorld, MAPS, MAP, MAP_ID } from './world.js';
 
@@ -158,6 +159,9 @@ for (const id in MAPS) {
 const W = await buildWorld({ scene, renderer, sunDir: SUN_OFF.clone().normalize(), fog: FOG, onProgress: p => { loadEl.textContent = `Lade Karte … ${Math.round(p * 100)} %`; } });
 loadEl.style.display = 'none'; $('go').disabled = false;
 const { groundH, groundOrWater, isWater, inSea, slopeAt, forNearObs, gates, wires, fences, traffic, falls, TX, TZ, START } = W;
+// blood and the insides, flung about at the impact (guts.js)
+const guts = createGuts(scene, { groundAt: (x, z) => groundOrWater(x, z), isWater: (x, z) => isWater(x, z) });
+const _rp = new THREE.Vector3();
 const fromExit = W.fromExit;       // a point in the frame of the exit: to the side, up, ahead
 const HELI = W.heli;               // maps without a wall: the exit is the skid of a helicopter flying its round
 // landing fields: the main one (TX, TZ: the nav, the autopilot) and on some maps a second; the score counts the one you land on
@@ -398,7 +402,7 @@ function resetPlayer() {
   CAN_EV.length = 0;
   spray.clear();
   Object.assign(SW, { x: 0, vx: 0, z: 0, vz: 0, bx: -Math.PI / 2, bvx: 0, bz: 0, bvz: 0 });
-  flier.ragdoll.sim.stop(); RAG_REC.length = 0;
+  flier.ragdoll.sim.stop(); RAG_REC.length = 0; guts.clear();
   P.nearIds = new Set();
   for (const g of gates) g.done = false;
   if (HELI) { heliPose(); P.pos.set(START.x, START.y, START.z); } else fromExit(P.pos, 0, 0, -1.2);
@@ -489,10 +493,12 @@ function crash(cause, ob = null, solid = !!ob) {
   const wet = isWater(P.pos.x, P.pos.z);
   shake = 1.5; sfx.crash(P.vel.length(), wet); P.thudT = 0;
   chuteBtn.style.display = 'none'; hint('');
-  for (let i = 0; i < 60; i++) {
-    spawn(P.pos.x, P.pos.y + 1, P.pos.z, P.vel.x * 0.3 + sr(-8, 8), sr(3, 14), P.vel.z * 0.3 + sr(-8, 8), sr(0.8, 1.8), sr(0.3, 1),
-      wet ? pick(['#ffffff', '#dff3ff', '#bfe3f5']) : i % 3 ? pick(['#8b6b4a', '#6f8f4a', '#a08a6a', SUIT, WING]) : pick(['#7a0f12', '#a3161b', '#5c0a0c']));
+  // dirt, snow or spray thrown up (the blood and the rest of it: guts.js)
+  for (let i = 0; i < 30; i++) {
+    spawn(P.pos.x, P.pos.y + 1, P.pos.z, P.vel.x * 0.3 + sr(-8, 8), sr(3, 14), P.vel.z * 0.3 + sr(-8, 8), sr(0.8, 1.8), sr(0.12, 0.4),
+      wet ? pick(['#ffffff', '#dff3ff', '#bfe3f5']) : pick(['#8b6b4a', '#a08a6a', '#cfc6b4', '#6f5a44']));
   }
+  guts.clear(); guts.impact(0, P.pos.x, P.pos.y, P.pos.z, P.vel.x, P.vel.y, P.vel.z, P.vel.length(), wet);
   // from here the pilot is a rag doll: he keeps the speed he had and the terrain does the rest
   rig.position.copy(P.pos);
   if (solid) { P.vel.x *= 0.22; P.vel.z *= 0.22; P.vel.y = P.vel.y * 0.4 + 2; }
@@ -500,7 +506,7 @@ function crash(cause, ob = null, solid = !!ob) {
   _spin.set(Math.cos(P.h), 0, -Math.sin(P.h)).multiplyScalar(sr(2, 5) * k + (solid ? sr(-3, 3) : 0));      // head over heels
   _spin.x += sr(-2.5, 2.5) * k; _spin.y += sr(-3, 3) * k; _spin.z += sr(-2.5, 2.5) * k;
   flier.ragdoll.start(P.vel, _spin, ob ? [[ob.x, ob.z, ob.r, ob.top]] : []);
-  P.crashH = P.h; RAG_REC.length = 0;
+  P.crashH = P.h; RAG_REC.length = 0; _rp.copy(P.pos);
 }
 // the tumble after a crash; when the dust has settled the result comes up
 function crashStep(dt) {
@@ -508,6 +514,10 @@ function crashStep(dt) {
   if (R.active && !P.ended) {
     const hit = R.step(dt, ragGround, isWater(R.cx, R.cz) ? 1 : 0);
     P.pos.set(R.cx, R.cy, R.cz); P.V = R.speed;
+    // the body's velocity this frame: for the blood it trails and throws
+    const ivt = 1 / Math.max(dt, 1e-3), bvx = (R.cx - _rp.x) * ivt, bvy = (R.cy - _rp.y) * ivt, bvz = (R.cz - _rp.z) * ivt; _rp.copy(P.pos);
+    guts.trail(stateT, R.cx, R.cy, R.cz, bvx, bvy, bvz);
+    if (hit > 6) guts.bounce(stateT, R.cx, R.cy, R.cz, bvx, bvy, bvz, hit);
     if (hit > 3) {
       const wet = isWater(R.cx, R.cz), gy = groundOrWater(R.cx, R.cz);
       for (let i = Math.min(14, Math.round(hit * 0.6)); i > 0; i--) spawn(R.cx + sr(-0.8, 0.8), gy + 0.3, R.cz + sr(-0.8, 0.8), sr(-3, 3), sr(1, 3 + hit * 0.25), sr(-3, 3), sr(0.5, 1.1), sr(0.2, 0.55), wet ? pick(['#ffffff', '#dff3ff']) : pick(['#cfc6b4', '#a89a84', '#e6e2d8', '#8b7d68']), -7);
@@ -1448,6 +1458,7 @@ function replayUpdate(dt) {
     c = replay.clips[replay.i];
   }
   const a = sampleAt(replay.t, replay.cur);
+  replay.gutsT = c.crash && replay.t >= c.hit ? replay.t - c.hit : -1;
   if (c.crash && replay.t > c.hit && RAG_REC.length) {
     // after the impact: the tumble as it happened
     const f = ragFrame(replay.t - c.hit);
@@ -1521,6 +1532,7 @@ function frame(now) {
   if (MODE === 'rings' && RINGS) RINGS.update(dt, time, camera);
   if (MODE === 'race' && RIVALS) RIVALS.update(replay.active ? replay.t : state === 'menu' || state === 'ride' || state === 'exit' ? 0 : RS.t, time, camera, state === 'exit' ? Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) : 0);
   updateParticles(dt);
+  guts.show(replay.active ? replay.gutsT ?? -1 : state === 'crashed' ? stateT : -1);
   spray.update(replay.active ? dt * replay.rate : window.__pause ? 0 : dt, window.innerHeight * SCENE_DPR);
 
   const flyIntensity = state === 'fly' ? clamp((P.V - 35) / 35, 0, 1) * 0.7 + clamp((40 - (P.pos.y - groundOrWater(P.pos.x, P.pos.z))) / 40, 0, 1) * 0.5 : 0;

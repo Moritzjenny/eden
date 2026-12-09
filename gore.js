@@ -1,4 +1,4 @@
-// The crash as it sounds: bones snapping, the body bursting on the ground, a groan, and afterwards the bits of
+// The crash as it sounds: bones snapping, the body bursting on the ground, and afterwards the bits of
 // it coming down and dripping. All made from noise and oscillators (Web Audio), nothing recorded.
 // createGore(ac, dest) -> { impact(v, wet), tumble(hit) }: v the speed of the impact (m/s), hit the force of a later bounce.
 const R = (a, b) => a + Math.random() * (b - a);
@@ -84,21 +84,6 @@ export function createGore(ac, dest) {
     s.connect(lp); lp.connect(env(t, 0.001, 0.01, 0.16, vol));
     squelch(t + 0.01, R(0.08, 0.16), vol * 0.7);
   }
-  // the last of the air: a short, low groan (a buzz through the formants of an open "uh")
-  function groan(t, vol) {
-    const o = ac.createOscillator(); o.type = 'sawtooth';
-    const f0 = R(90, 125);
-    o.frequency.setValueAtTime(f0 * 1.3, t); o.frequency.exponentialRampToValueAtTime(f0, t + 0.07); o.frequency.exponentialRampToValueAtTime(f0 * 0.62, t + 0.5);
-    const vib = ac.createOscillator(), vd = ac.createGain(); vib.frequency.value = R(5, 8); vd.gain.value = f0 * 0.04;
-    vib.connect(vd); vd.connect(o.frequency);
-    const out = env(t, 0.025, 0.12, 0.38, vol);
-    for (const [F, Q, a] of [[R(520, 640), 6, 3.2], [R(880, 1100), 8, 2.2], [R(2400, 2700), 10, 0.9]]) {
-      const b = filter('bandpass', F, Q), g = ac.createGain(); g.gain.value = a;
-      o.connect(b); b.connect(g); g.connect(out);
-    }
-    o.start(t); o.stop(t + 0.6); vib.start(t); vib.stop(t + 0.6);
-  }
-
   return {
     impact(v, wet) {
       const t = ac.currentTime + 0.01, k = clamp((v - 8) / 55, 0.15, 1);
@@ -106,7 +91,6 @@ export function createGore(ac, dest) {
       for (let i = 0, n = 2 + Math.round(k * 6); i < n; i++) crack(t + (i ? R(0, 0.05 + 0.3 * k) : 0.004), R(0.35, 0.75));
       squelch(t + R(0.02, 0.06), 0.3 + 0.4 * k, 1.0);
       if (k > 0.45) squelch(t + R(0.18, 0.32), R(0.2, 0.35), 0.75);
-      groan(t + R(0.06, 0.12), 0.55);
       if (!wet) {
         for (let i = 0, m = 2 + Math.round(k * 4); i < m; i++) chunk(t + R(0.35, 1.4), R(0.3, 0.6));
         for (let i = 0, m = 5 + Math.round(k * 12); i < m; i++) drip(t + R(0.3, 2.2), R(0.05, 0.14));
