@@ -225,7 +225,7 @@ export async function loadRail(W, base) {
       // the rise: a half circle where there is room for it, flatter over low ground
       let gmax = -1e9;
       for (const s of [a, a + 1, b - 1, b]) gmax = Math.max(gmax, gh(at(s, _p).x, _p.z));
-      const f = Math.max(1.2, Math.min(span / 2, yc - gmax - (lw ? 0 : 1.5))), R = (span * span / 4 + f * f) / (2 * f);
+      const f = lw ? span / 2 : Math.max(1.2, Math.min(span / 2, yc - gmax - 1.5)), R = (span * span / 4 + f * f) / (2 * f);
       B.arches.push({ a, b, c, yc, f, R, ys: yc - f, k: i });
     }
     // piers between the arches, abutments at the ends (the one in the cliff goes into the rock)
@@ -259,7 +259,7 @@ export async function loadRail(W, base) {
     // where along the bridge to put vertices: every half metre in the arches, the ends of everything
     const S = new Set();
     for (const A of B.arches) for (let s = A.a; s <= A.b + 1e-6; s += Math.min(0.5, (A.b - A.a) / 8)) S.add(+s.toFixed(3));
-    for (const p of B.piers) { S.add(+p.a.toFixed(3)); S.add(+p.b.toFixed(3)); }
+    for (const p of B.piers) { S.add(+p.a.toFixed(3)); S.add(+p.b.toFixed(3)); if (p.b - p.a > 0.1) { S.add(+(p.a + 0.002).toFixed(3)); S.add(+(p.b - 0.002).toFixed(3)); } }
     const SL = [...S].sort((a, b) => a - b);
     // the two faces of the spandrels: from the cornice down to the intrados (over a pier: to its top), the arch ring lighter
     for (const sg of [-1, 1]) {
@@ -276,6 +276,21 @@ export async function loadRail(W, base) {
       }
       if (sg > 0) { M.strip(r0, r1); M.strip(r2, r3); } else { M.strip(r1, r0); M.strip(r3, r2); }
     }
+    // walls across the bridge at s, from y0 up to y1, looking along +t (dir 1) or -t (dir -1)
+    const wall = (s, y0, y1, dir) => {
+      if (y1 - y0 < 0.01) return;
+      at(s, _p);
+      const v = (u, y, k) => M.v(_p.x + _p.sx * u, y, _p.z + _p.sz * u, u / STONE, y / STONE, shade(k));
+      const a = v(-w, y1, 0.8), b = v(w, y1, 0.8), c = v(w, y0, 0.72), d = v(-w, y0, 0.72);
+      if (dir > 0) M.quad(a, b, c, d); else M.quad(b, a, d, c);
+    };
+    for (const p of B.piers) if (!p.end) {
+      const A0 = B.arches.find(A => Math.abs(A.b - p.a) < 0.01), A1 = B.arches.find(A => Math.abs(A.a - p.b) < 0.01);
+      if (A0) wall(p.a, p.top, A0.ys, -1);
+      if (A1) wall(p.b, p.top, A1.ys, 1);
+    }
+    wall(B.e0, under(B, B.e0 + 0.01), yr(B.e0) - 0.95, -1);
+    wall(B.e1, under(B, B.e1 - 0.01), yr(B.e1) - 0.95, 1);
     // the intrados of every arch
     for (const A of B.arches) {
       const L0 = [], L1 = [];
