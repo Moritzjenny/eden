@@ -33,6 +33,14 @@ const LWA = [{ fixed: [[900, 1672, -560], [860, 1615, -470], [850, 1562, -380], 
 // (the pilots of these lines: on the line through the arch, not what lies straight ahead while turning into it; after it a zoom
 //  that only a slow target speed lets them fly; and no racer's late pull: the meadow lies above the river they come in over)
 const LWP = { lineOnly: 1, VT: 36, vPull: 0 };
+// Säntis: the helicopter hovers over the Altenalp at 2900 m, nose to the Äscher. Down into the bowl in front of the Ebenalp
+// wall, then along its foot (the wall on the left, 50 m off) past the Äscher (a ring 40 m in front of its terrace, at the
+// height of its roof), past the Wildkirchli and out over the slope down to Wasserauen
+const SAE = [
+  { end: { x: -230, z: 190, r: 50, y0: 1595, y1: 1650, h: 2.31, tol: 1, wd: 0.5 } },
+  { fixed: [[-230, 1612, 190], [-177, 1590, 142], [-130, 1570, 115], [-87, 1548, 92], [-35, 1520, 62], [22, 1490, 33], [75, 1466, -5], [120, 1446, -45], [175, 1425, -80]], win: 30 },
+  { start: [175, 1425, -80, 2.03] },
+];
 const bot = (k, dp, end, o = {}) => Object.assign({}, RIVALS[k], { dp, end }, o);
 // The three rivals are three classes. Rot, the ace: the fastest line the terrain allows, in low and fast over the field, and
 // the canopy out at the last moment, at whatever speed (vPull). Blau: fast, with some of the terrain on the way, a short
@@ -101,6 +109,19 @@ module.exports = {
   // Landwasser: out of the balloon down the gorge of the Landwasser, through the third arch of the viaduct (the one over the river,
   // rhb.js PASS_ARCH) and out over the river to the meadow; the line ends just behind the viaduct, the rest is the canopy's.
   // Rot and Blau go through the arch, Grün (for the view) over the viaduct.
+  // Säntis: the parcours and Rot and Blau along the Ebenalp wall past the Äscher (SAE); Grün the way he likes
+  saentis: {
+    hover: [-2900, 2900, 1750, 2.114],
+    box: [-3400, -800, 1500, 2300], speeds: [52, 60, 68, 75, 82, 90, 100],
+    // the Ebenalpbahn: no line crosses its ropes (from the Äscher the slope falls faster than a suit; over the ropes there is no room)
+    walls: [[[1073, -368], [-196, -148]]],
+    ring: { dp: { cmin: 12, agl: 22, fade: 80, wp: 1, wl: 0.12, wturn: 10 }, end: { rl0: 60, rl1: 160, dmin: 250, dmax: 500 }, gap: 4, legs: SAE, marksAt: [[22, 33, 9, 1500]], pilot: { tol: 12, agl: 24, sag: 45, aglFlare: 110, aglPull: 70 } },
+    bots: [
+      bot(0, FAST, END_ACE, { seat: [-1, 0.6, 4, 1], lane: -14, land: [-3, 2], pilot: ACE }),
+      bot(1, MID, END_MID, { seat: [1, 1.3, 6, 1], lane: 14, land: [3, -3], legs: SAE, pilot: PRO }),
+      bot(2, EASY, END_EASY, { seat: [-1, -1.1, 8, 1], lane: -28, land: [1, 4], legs: SAE, pilot: AMA }),
+    ],
+  },
   landwasser: {
     hover: [1150, 1950, -760, -0.987],
     box: [-700, -1100, 1500, 600], speeds: [52, 60, 68, 75, 82, 90, 100],

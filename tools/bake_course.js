@@ -30,7 +30,7 @@ const TYPES = { '.js': 'text/javascript', '.png': 'image/png', '.html': 'text/ht
 
   // ---- 1. the height grid, the start, the suit
   const STEP = 26;
-  const info = await p.evaluate(async ({ STEP, speeds, sides, seats, box, hover }) => {
+  const info = await p.evaluate(async ({ STEP, speeds, sides, seats, box, hover, walls }) => {
     const { createPlanner } = await import('/tools/plan_course.js');
     const G = __game, W = G.W, T = W.T, PL = window.__PL = createPlanner(G);
     const x0 = T.CX0, z0 = T.CZ0, nx = Math.floor(T.NX * T.S15 / STEP), nz = Math.floor(T.NY * T.S15 / STEP);
@@ -43,6 +43,11 @@ const TYPES = { '.js': 'text/javascript', '.png': 'image/png', '.html': 'text/ht
       if (x < box[0] || x > box[2] || z < box[1] || z > box[3]) { a[j * nx + i] = T.coarseAt(x, z); continue; }
       let m = PL.floorAt(x, z, 4);
       for (const [u, w] of [[-9, -9], [9, -9], [-9, 9], [9, 9]]) m = Math.max(m, PL.floorAt(x + u, z + w, 4));
+      // (walls: lines on the map no line may cross, as a rope with no room over it)
+      for (const [[ax, az], [bx, bz]] of walls) {
+        const ux = bx - ax, uz = bz - az, u = Math.max(0, Math.min(1, ((x - ax) * ux + (z - az) * uz) / (ux * ux + uz * uz)));
+        if (Math.hypot(x - ax - ux * u, z - az - uz * u) < 40) m = 1e5;
+      }
       a[j * nx + i] = m;
     }
     console.log('floor grid', Math.round(performance.now() - t0), 'ms');
@@ -71,7 +76,7 @@ const TYPES = { '.js': 'text/javascript', '.png': 'image/png', '.html': 'text/ht
       }
     });
     return { b64: btoa(s), I: { x0, z0, nx, nz, step: STEP }, starts, stands, exit: PL.exit(starts[0]), TX: PL.TX, TZ: PL.TZ, yLZ: PL.yLZ, TBG: PL.TBG, slopes: speeds.map(V => PL.slopeAt(V)), heli: !!H };
-  }, { STEP, speeds: C.speeds, sides: [0, ...C.bots.map(q => q.side)], seats: C.bots.map(q => q.seat || [-1, 0]), box: C.box, hover: C.hover });
+  }, { STEP, speeds: C.speeds, sides: [0, ...C.bots.map(q => q.side)], seats: C.bots.map(q => q.seat || [-1, 0]), box: C.box, hover: C.hover, walls: C.walls || [] });
   const buf = Buffer.from(info.b64, 'base64'), H = new Float32Array(buf.buffer, buf.byteOffset, buf.length / 4);
   console.log(map, 'grid', info.I.nx, info.I.nz, 'exit', JSON.stringify(info.exit, (k, v) => typeof v === 'number' ? +v.toFixed(2) : v), 'LZ', info.TX, info.TZ, Math.round(info.yLZ), 'slopes', info.slopes.map(x => x.toFixed(3)).join(' '));
 
@@ -124,9 +129,11 @@ const TYPES = { '.js': 'text/javascript', '.png': 'image/png', '.html': 'text/ht
       if (!k) {
         // the rings: along the wingsuit part of the flight, up to where he flares
         const iF = r && r.tOpen ? Math.round(r.tOpen * 30) - 45 : S.length - 1, Sr = (r && r.tOpen ? r.S : S).slice(0, Math.max(60, iF));
-        // (marksAt: places a ring has to stand at, [x, z, radius]: where the flight passes nearest to them)
-        const marks = (c.marksAt || []).map(([x, z, r]) => { let bi = 0, bd = 1e9; Sr.forEach((a, i) => { const d = Math.hypot(a.x - x, a.z - z); if (d < bd) { bd = d; bi = i; } }); return { t: Sr[bi].t, r }; });
+        // (marksAt: places a ring has to stand at, [x, z, radius, height?]: where the flight passes nearest to them; with a height,
+        //  the ring stands there and not where the planner's pilot happened to be)
+        const marks = (c.marksAt || []).map(([x, z, r, y]) => { let bi = 0, bd = 1e9; Sr.forEach((a, i) => { const d = Math.hypot(a.x - x, a.z - z); if (d < bd) { bd = d; bi = i; } }); return { t: Sr[bi].t, r, y }; });
         const rings = PL.ringsAlong(Sr, { gap: c.gap || 4.5, first: c.first || 6.5, r: c.r || 12, rEnd: 16, marks });
+        for (const m of marks) if (m.y) { let best = null; for (const q of rings) if (!best || Math.abs(q.t - m.t) < Math.abs(best.t - m.t)) best = q; if (best) { best.agl += Math.round(m.y - best.y); best.y = m.y; } }
         out.rings = rings.map(q => [q.x, q.y, q.z, q.r, q.yaw]);
         out.ringT = r ? r1(r.tdT) : 0; out.ringInfo = rings.map(q => `${q.t}s ${q.agl}m r${q.r}${q.lift > 0.5 ? ' +' + q.lift : ''}`).join(' | ');
         out.view[0].dots = rings.map(q => [q.x, q.z]);

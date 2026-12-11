@@ -736,6 +736,14 @@ function autopilot() {
       const hh = desired + k * 0.09;
       let blocked = 0;
       for (let d = 30; d <= 420; d += 30) blocked = Math.max(blocked, groundH(P.pos.x + Math.sin(hh) * d, P.pos.z + Math.cos(hh) * d) - (P.pos.y - d * sink - AP_AGL));
+      // (and the ropes of the cable cars: not across one near the height he will be at)
+      const ex = P.pos.x + Math.sin(hh) * 420, ez = P.pos.z + Math.cos(hh) * 420;
+      for (const w of wires) {
+        const u = segCross(P.pos.x, P.pos.z, ex, ez, w.ax, w.az, w.bx, w.bz);
+        if (u < 0) continue;
+        const d = Math.hypot(w.ax + (w.bx - w.ax) * u - P.pos.x, w.az + (w.bz - w.az) * u - P.pos.z), wy = lerp(w.ay, w.by, u) - w.sag * 4 * u * (1 - u);
+        if (Math.abs(P.pos.y - d * sink - wy) < 45) blocked = Math.max(blocked, 60);
+      }
       const cost = (blocked > 0 ? 1000 + blocked * 10 : 0) + Math.abs(k);
       if (cost < bestCost) { bestCost = cost; best = hh; }
     }
@@ -847,6 +855,8 @@ function step(dt) {
     const ev = W.rail.update(dt, { flying: state === 'fly' || state === 'canopy', x: P.pos.x, z: P.pos.z, vx: P.vel.x, vz: P.vel.z });
     if (ev.horn !== undefined) { sfx.horn(W.rail.loudness(camera.position) * 3); if (state === 'fly') { toast('🚂 Die RhB kommt!'); toastCool = 1.2; } }
   }
+  // paragliders and gliders fly on whatever the pilot does (the replay sets their clock back itself)
+  if (W.air && !replay.active) W.air.update(dt);
   if (state === 'ride') {
     if (AUTO && stateT > RIDE_T) jump();
     return;
@@ -993,6 +1003,8 @@ function step(dt) {
   if (W.lifts) { const h = W.lifts.check(prevX, prevY, prevZ, P.pos.x, P.pos.y, P.pos.z, state === 'fly', P.nearIds, bonus); if (h) hitLine = h; }
   // the viaduct, its arches, the train on it, the overhead line's masts
   if (W.rail) { const h = W.rail.check(prevX, prevY, prevZ, P.pos.x, P.pos.y, P.pos.z, state === 'fly', P.nearIds, bonus); if (h) hitLine = h; }
+  // paragliders, gliders, the transmitter tower; the close passes worth points
+  if (W.air) { const h = W.air.check(prevX, prevY, prevZ, P.pos.x, P.pos.y, P.pos.z, state === 'fly', P.nearIds, bonus); if (h) hitLine = h; }
 
   // traffic
   if (agl < 30) {
@@ -1285,7 +1297,7 @@ let paused = false;
 function recordSample(agl) {
   const c = state === 'canopy' ? P.canopyT : 0;
   REC.push({ t: P.flightT, x: P.pos.x, y: P.pos.y, z: P.pos.z, h: P.h, g: P.gamma, b: P.bank, pin: P.pin || 0, st: !!P.stall, aoa: P.aoa, agl, V: P.V, rs: P.steer, fl: P.flail, wt: P.wt, wd: P.wd, wk: P.wk, cs: P.cs,
-    c, br: P.brake, fr: P.front, so: P.cst ? 0 : P.sto, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz, tr: W.rail ? W.rail.snap() : null });
+    c, br: P.brake, fr: P.front, so: P.cst ? 0 : P.sto, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz, tr: W.rail ? W.rail.snap() : null, ar: W.air ? W.air.snap() : 0 });
 }
 function sampleAt(t, out) {
   let lo = 0, hi = REC.length - 1;
@@ -1295,7 +1307,7 @@ function sampleAt(t, out) {
   const a = REC[lo], b = REC[hi], f = (t - a.t) / Math.max(1e-6, b.t - a.t);
   out.t = t; out.st = a.st;
   out.wk = a.wk;
-  for (const k of ['x', 'y', 'z', 'g', 'b', 'pin', 'aoa', 'agl', 'V', 'rs', 'fl', 'wt', 'wd', 'cs', 'c', 'br', 'fr', 'so', 'ro', 'sx', 'sz', 'bx', 'bz']) out[k] = lerp(a[k], b[k], f);
+  for (const k of ['x', 'y', 'z', 'g', 'b', 'pin', 'aoa', 'agl', 'V', 'rs', 'fl', 'wt', 'wd', 'cs', 'c', 'br', 'fr', 'so', 'ro', 'sx', 'sz', 'bx', 'bz', 'ar']) out[k] = lerp(a[k], b[k], f);
   if (!a.c) out.c = 0;                // the pull itself is a cut, not a blend
   if (a.tr) out.tr = a.tr.map((v, i) => (v >= 0 && b.tr[i] >= 0 ? lerp(v, b.tr[i], f) : v));
   out.h = a.h + wrapAngle(b.h - a.h) * f;
@@ -1488,6 +1500,7 @@ function replayUpdate(dt) {
   }
   const a = sampleAt(replay.t, replay.cur);
   if (W.rail) W.rail.show(a.tr);
+  if (W.air) W.air.show(a.ar);
   replay.gutsT = c.crash && replay.t >= c.hit ? replay.t - c.hit : -1;
   if (c.crash && replay.t > c.hit && RAG_REC.length) {
     // after the impact: the tumble as it happened

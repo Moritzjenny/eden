@@ -151,6 +151,17 @@ if not os.path.exists(fine_p):
         print('reservoir: level', round(y0, 2), '->', round(y, 2), '| lake', round(float(old.sum()) * (PX * K) ** 2 / 1e6, 2), '->', round(float(wat.sum()) * (PX * K) ** 2 / 1e6, 2), 'km2')
     np.save(fine_p, fine)
 fine = np.load(fine_p, mmap_mode='r')
+if CARVE:
+    from PIL import ImageDraw
+    fine = np.array(fine)
+    for poly, cy in CARVE:
+        P = np.array([((x / K + MX0 - cmx0) / PX + AP, (cmy0 - (MY0 - z / K)) / PX + AP) for x, z in poly])   # columns, rows
+        c0, r0 = np.floor(P.min(0)).astype(int) - 1; c1, r1 = np.ceil(P.max(0)).astype(int) + 2
+        m = Image.new('L', (c1 - c0, r1 - r0)); ImageDraw.Draw(m).polygon([(c - c0, r - r0) for c, r in P], fill=1, outline=1)
+        ins = np.asarray(m) > 0
+        blk = fine[r0:r1, c0:c1]
+        n = int((ins & (blk > cy)).sum()); blk[ins] = np.minimum(blk[ins], cy)
+        print('carve: %d samples down to %.1f m' % (n, cy))
 RES = np.load(os.path.join(cache, 'reservoir.npz')) if RESERVOIR else None
 print('fine grid', fine.shape, 'min', float(fine.min()), 'max', float(fine.max()))
 

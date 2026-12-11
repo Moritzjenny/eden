@@ -59,12 +59,31 @@ MAPS = {
                  'viaduct': {'pts': [(2771090.0, 1172411.0), (2771154.0, 1172410.0), (2771205.0, 1172368.0)], 'south': (2771147, 1172174),
                              'into': 40, 'before': 12, 'abut': 3, 'cliff': 1, 'abut_ground': 6}},
     },
+    'saentis': {
+        'core': (2740, 1229, 2756, 1243), 'origin': (47.28334, 9.41427),          # the Äscher under the Ebenalp cliff
+        # the summit of the Säntis (its restaurant, the top station of the cable car), the guesthouse Äscher and the Wildkirchli
+        # caves in the wall below the Ebenalp, the cable cars' stations, Seealpsee, the summits of the three chains (swissNAMES3D)
+        'spots': [('saentis', 2744171, 1234917), ('saentis_rest', 2744114, 1234896), ('saentis_bahn', 2744085, 1234902), ('schwaegalp', 2742224, 1235648),
+                  ('aescher', 2749451, 1238820), ('wildkirchli', 2749509, 1238931), ('ebenalp', 2749251, 1238963), ('ebenalp_gh', 2749257, 1238804),
+                  ('wasserauen', 2750531, 1239088), ('wasserauen_bahn', 2750517, 1239214), ('seealpsee', 2748471, 1237114), ('seealp_rest', 2748508, 1237269),
+                  ('schaefler', 2747660, 1237962), ('altenalptuerm', 2746829, 1237374), ('altmann', 2746340, 1233872), ('rotsteinpass', 2745862, 1234221),
+                  ('meglisalp', 2747348, 1235699), ('marwees', 2748733, 1236351), ('hundstein', 2748610, 1235365), ('kreuzberge', 2749530, 1233830),
+                  ('hoherkasten', 2754802, 1238996), ('bollenwees', 2750320, 1235476), ('saemtisersee', 2752787, 1237531), ('weissbad', 2751003, 1241883)],
+        # the solids of swissBUILDINGS3D 2.0 from the summit of the Säntis to Wasserauen: the summit station, the Äscher, the inns
+        'models': {'tiles': ('2021-05_1115-12', '2021-05_1115-14', '2021-05_1115-31'), 'box': (-5700, -700, 1500, 3950)},
+        # the cable cars (Säntis, Ebenalp, Hoher Kasten, Alp Sigel): all of swissTLM3D in the map
+        'lifts': {},
+        # the Äscher stands under the overhang of the Ebenalp wall: the terrain model fills that hollow with rock, so the
+        # ground under its outline (world metres, from the solids of models.bin, 2 m around) is cut down to its terrace
+        'carve': [([(14.3, -15.2), (17.1, -8.4), (-14.8, 19.8), (-20.6, 13.4), (-12.6, -0.6), (-1.0, -8.6), (3.0, -10.6)], 1469.0)],
+    },
 }
 MAP = os.environ.get('MAP', 'jungfrau')
 CORE = MAPS[MAP]['core']
 SPOTS = MAPS[MAP]['spots']
 RESERVOIR = MAPS[MAP].get('reservoir')
 MODELS = MAPS[MAP].get('models')
+CARVE = MAPS[MAP].get('carve', [])
 LAT0, LON0 = MAPS[MAP]['origin']
 K = math.cos(math.radians(LAT0))      # ground metres per mercator metre
 

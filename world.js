@@ -6,6 +6,7 @@ import { createHeli } from './heli.js';
 import { loadLifts } from './lifts.js';
 import { createBalloon } from './balloon.js';
 import { loadRail } from './rhb.js';
+import { buildAir } from './air.js';
 
 // ============================================================
 //  The world: a real piece of the Alps (swisstopo elevation + aerial photos), the trees and houses
@@ -102,6 +103,54 @@ export const MAPS = {
       '🌉 Flieg durch einen Bogen (65 m hoch, 20 m weit) – am besten den dritten, über dem Fluss. Die RhB fährt drüber, wenn du kommst: unter dem Zug durch = grosser Bonus',
       '🪂 Landung auf der Wiese 400 m hinter dem Viadukt (Lichtsäule): Tempo aus dem Sturzflug mitnehmen, flach über den Fluss, dann öffnen'],
     ringsSub: ' Ringe · durch den Bogen',
+  },
+  saentis: {
+    title: 'SÄNTIS · ÄSCHER', short: 'Säntis', data: 'data/saentis/', lz: [925, -120], lzName: 'Landewiese Wasserauen', best: 'saentis-heli',
+    heli: {
+      speed: 68,
+      // past the transmitter on the Säntis, along the northern chain (Altenalptürm, Schäfler) and in front of the Äscher, over
+      // Wasserauen to the Hoher Kasten, back over the Sämtisersee, Bollenwees, the Kreuzberge and the Altmann to the Säntis
+      path: [[-3900, 2700, 2300], [-2900, 2500, 1700], [-1900, 2300, 1100], [-800, 2100, 700], [300, 1750, 150], [1500, 1700, -600], [3500, 1900, -800],
+        [5000, 2150, 300], [3200, 2100, 1600], [1200, 2200, 3600], [200, 2350, 4800], [-1000, 2420, 5300], [-2500, 2550, 5150], [-3700, 2650, 4650],
+        [-5000, 2680, 4350], [-5250, 2700, 3700], [-4800, 2750, 2900]],
+      // (it waits over the Altenalp: from there a suit still reaches Wasserauen; from the Säntis it is 6.5 km, too far)
+      peaks: [['Altenalptürm', -2652, 1381], ['Äscher', 0, 0, '🏠', 25], ['Hoher Kasten', 5344, -39], ['Kreuzberge', -47, 4994], ['Altmann', -3226, 4873], ['Säntis', -5364, 3775]],
+    },
+    treeLine: 1750, leafy: 0.25, houses: 'chalet',
+    // the summit station of the Säntis, the Äscher under its wall and the inns of the Alpstein as they are built (models.bin);
+    // the cable cars run (lifts.json)
+    models: 1, lifts: 1,
+    suit: { CD0: 0.10, k: 0.193, G0: -0.29 },
+    // the sky (air.js): paragliders turning in the thermals in front of the Ebenalp, over the Schwendetal and the Wasserauen
+    // valley, by the Seealpsee and the Hoher Kasten; two lines from the launch on the Ebenalp (above the Äscher wall) down
+    // to the landing field at Wasserauen, flown twice each; gliders on the northern chain, the middle chain and from the
+    // Altmann to the Säntis. The transmitter on the Säntis (123.5 m); a pass close by the Äscher and over the summit
+    air: {
+      para: [
+        { thermal: { c: [130, 140], r: 42, y: [1660, 1880], turns: 4, out: [420, 260], dir: 1 }, colors: ['#e8452c', '#f3c623'], phase: 0 },
+        { thermal: { c: [-330, 260], r: 45, y: [1860, 2080], turns: 5, out: [380, 360], dir: -1 }, colors: ['#1f6fd1', '#f4f4f0'], phase: 70 },
+        { thermal: { c: [470, 680], r: 40, y: [1380, 1600], turns: 4, out: [-360, -140], dir: 1 }, colors: ['#27a844', '#f4f4f0', '#1b1b1b'], phase: 35 },
+        { thermal: { c: [1500, -420], r: 45, y: [1250, 1460], turns: 4, out: [-320, 300], dir: -1 }, colors: ['#8b2fc9', '#ff8c1a'], phase: 120 },
+        { thermal: { c: [5050, -250], r: 48, y: [1760, 1980], turns: 4, out: [-380, -300], dir: 1 }, colors: ['#e0115f', '#00a0d6'], phase: 15 },
+        { thermal: { c: [-1350, 1250], r: 44, y: [1860, 2080], turns: 5, out: [400, -250], dir: -1 }, colors: ['#ffd400', '#222222'], phase: 160 },
+        { pts: [[-140,1616,-40],[-20,1614,40],[100,1583,190],[380,1530,360],[500,1510,400],[535,1495,315],[620,1480,280],[705,1465,315],[740,1450,400],[705,1435,485],[620,1420,520],[535,1405,485],[500,1391,400],[535,1376,315],[620,1361,280],[705,1346,315],[740,1331,400],[705,1316,485],[620,1301,520],[535,1286,485],[500,1271,400],[535,1257,315],[620,1242,280],[705,1227,315],[740,1212,400],[880,1176,230],[925,1167,191],[975,1154,249],[1051,1142,255],[1109,1129,205],[1115,1117,129],[1065,1105,71],[989,1092,65],[931,1080,115],[925,1067,191],[975,1055,249],[1051,1043,255],[1109,1030,205],[1115,1018,129],[1065,1005,71],[989,993,65],[931,981,115],[925,968,191],[1120,917,-60],[1040,904,-55],[960,891,-50],[870,876,-45]], period: 640, phase: 0, colors: ['#ff6a00', '#ffffff'] },
+        { pts: [[-120,1618,-20],[0,1616,70],[120,1571,330],[260,1516,640],[310,1496,760],[342,1482,838],[420,1469,870],[498,1455,838],[530,1442,760],[498,1428,682],[420,1415,650],[342,1401,682],[310,1388,760],[342,1375,838],[420,1361,870],[498,1348,838],[530,1334,760],[498,1321,682],[420,1307,650],[342,1294,682],[310,1280,760],[650,1217,560],[780,1175,330],[833,1164,287],[805,1153,220],[833,1141,153],[900,1130,125],[967,1118,153],[995,1106,220],[967,1095,287],[900,1083,315],[833,1071,287],[805,1060,220],[833,1048,153],[900,1037,125],[967,1025,153],[995,1013,220],[967,1002,287],[900,990,315],[833,979,287],[1110,919,40],[1060,906,-30],[960,890,-35],[880,877,-30]], period: 640, phase: 330, colors: ['#0090c8', '#c8e000'] },
+        { pts: [[-140,1616,-40],[-20,1614,40],[100,1583,190],[380,1530,360],[500,1510,400],[535,1495,315],[620,1480,280],[705,1465,315],[740,1450,400],[705,1435,485],[620,1420,520],[535,1405,485],[500,1391,400],[535,1376,315],[620,1361,280],[705,1346,315],[740,1331,400],[705,1316,485],[620,1301,520],[535,1286,485],[500,1271,400],[535,1257,315],[620,1242,280],[705,1227,315],[740,1212,400],[880,1176,230],[925,1167,191],[975,1154,249],[1051,1142,255],[1109,1129,205],[1115,1117,129],[1065,1105,71],[989,1092,65],[931,1080,115],[925,1067,191],[975,1055,249],[1051,1043,255],[1109,1030,205],[1115,1018,129],[1065,1005,71],[989,993,65],[931,981,115],[925,968,191],[1120,917,-60],[1040,904,-55],[960,891,-50],[870,876,-45]], period: 700, phase: 170, colors: ['#d81e2a', '#222222'] },
+        { pts: [[-120,1618,-20],[0,1616,70],[120,1571,330],[260,1516,640],[310,1496,760],[342,1482,838],[420,1469,870],[498,1455,838],[530,1442,760],[498,1428,682],[420,1415,650],[342,1401,682],[310,1388,760],[342,1375,838],[420,1361,870],[498,1348,838],[530,1334,760],[498,1321,682],[420,1307,650],[342,1294,682],[310,1280,760],[650,1217,560],[780,1175,330],[833,1164,287],[805,1153,220],[833,1141,153],[900,1130,125],[967,1118,153],[995,1106,220],[967,1095,287],[900,1083,315],[833,1071,287],[805,1060,220],[833,1048,153],[900,1037,125],[967,1025,153],[995,1013,220],[967,1002,287],[900,990,315],[833,979,287],[1110,919,40],[1060,906,-30],[960,890,-35],[880,877,-30]], period: 700, phase: 520, colors: ['#5a3fc0', '#ff9fd0'] },
+      ],
+      gliders: [
+        { ridge: { a: [-5069, 3113], b: [-2398, 888], side: 1, r: 170, y: [2600, 2380], wave: 25 }, v: 31, phase: 0, trim: '#d2232a' },
+        { ridge: { a: [-1050, 3800], b: [-760, 2350], side: 1, r: 160, y: [2360, 2300], wave: 20 }, v: 29, phase: 90, trim: '#1d5fbf' },
+        { ridge: { a: [-3719, 4957], b: [-5101, 4248], side: 1, r: 180, y: [2600, 2620], wave: 15 }, v: 32, phase: 40, trim: '#ff8a00' },
+      ],
+      masts: [{ at: [-5406.5, 3779.4], y0: 2484, h: 123.5, name: 'Säntis-Sendeturm', near: 'KNAPP AM SENDETURM! 📡', pts: 800 }],
+      marks: [{ at: [0, 1480, 0], r: 48, pts: 800, label: 'AM ÄSCHER VORBEI! 🏠' }, { at: [-5364, 2515, 3775], r: 45, pts: 600, label: 'ÜBER DEN SÄNTISGIPFEL!' }],
+    },
+    goLabel: 'Einsteigen', go: 'Heli-Runde: Säntis · Äscher · Hoher Kasten',
+    info: ['🚁 Der Heli fliegt seine Runde: am Säntis-Sendeturm vorbei, den Altenalptürm und dem Schäfler entlang zum Äscher, über Wasserauen zum Hoher Kasten und über die Kreuzberge zurück',
+      '🏠 Das Berggasthaus Äscher klebt unter der Felswand der Ebenalp: knapp daran vorbei gibt Punkte. Gleitschirme und Segelflieger sind in der Luft – Abstand halten!',
+      '🪂 Landung auf der Wiese bei Wasserauen (Lichtsäule) – Achtung, das Seil der Ebenalpbahn'],
+    ringsSub: ' Ringe · am Äscher vorbei',
   },
 };
 export const MAP_ID = (() => {
@@ -317,6 +366,9 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
   // ---------------- cable cars and the rack railway ----------------
   const lifts = MAP.lifts ? await loadLifts(W, T, MAP.data) : null;
   if (lifts) { W.lifts = lifts; W.wires = lifts.wires; }
+
+  // ---------------- paragliders, gliders, a transmitter tower ----------------
+  if (MAP.air) W.air = buildAir(W, MAP.air);
 
   // per quality: tile error, finest zoom, tree range, radius of the mid-detail trees, radius of the card trees, extra coarseness far away
   const Q = [[0.4, 18, 1400, 200, 150, 0.9], [0.47, 18, 1150, 170, 120, 1.1], [0.56, 17, 950, 140, 90, 1.3], [0.7, 17, 750, 110, 0, 1.6]];
