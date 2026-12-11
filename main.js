@@ -10,6 +10,8 @@ import { createGore } from './gore.js';
 import { createGuts } from './guts.js';
 import { chuteStep, CHUTE } from './chute.js';
 import { buildWorld, MAPS, MAP, MAP_ID } from './world.js';
+import * as feats from './feats.js';
+import { initFeatsUi, popMedal, endRows, setSound } from './featsui.js';
 
 // ============================================================
 //  Wingsuit Eden – jump off a real mountain (Jungfrau) or out of a helicopter (Engadin), fly it, flare, pull, land in the valley.
@@ -378,7 +380,7 @@ function readInput() {
 
 // ---------------- game state ----------------
 let state = 'menu', time = 0, stateT = 0, shake = 0;
-let rideS = HELI ? HELI.home : 0, rideV = 0, exitS = null;     // the helicopter: metres along its round, its speed, where the pilot last let go
+let rideS = HELI ? HELI.home : 0, rideV = 0, exitS = null, rideT = 0;     // the helicopter: metres along its round, its speed, where the pilot last let go
 const P = {
   pos: new THREE.Vector3(), vel: new THREE.Vector3(), V: 0, gamma: 0, h: 0, bank: 0, aoa: 0,
   brake: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
@@ -400,6 +402,10 @@ const RS = { place: 0, cand: 0, candT: 0, t: 0, time: 0, pen: 0, miss: 0, final:
 const PLACE_BONUS = [3000, 2000, 1200, 600], LZ_Y = groundH(TX, TZ);
 let GHOST = null;                 // the player's best race so far, flying along (see setGhost)
 showBest();
+// Erfolge: the medals pop up as they are won; the menu shows the list
+const featsChip = initFeatsUi();
+feats.setOnMedal(m => popMedal(m));
+setSound(m => { if (m.rank || m.k === 2) sfx.win(); else sfx.ding(); });
 
 const hud = $('hud'), toastEl = $('toast'), hintEl = $('hint'), chuteBtn = $('chute'), vign = $('vignette');
 function toast(text) { toastEl.textContent = text; toastEl.classList.remove('pop'); void toastEl.offsetWidth; toastEl.classList.add('pop'); }
@@ -458,7 +464,7 @@ function jump() {
   initAudio();
   if (HELI) {
     if (state !== 'ride') return board(exitS === null ? undefined : exitS - HELI.speed * 5);   // again: five seconds before the last exit
-    rideUi(false);
+    rideUi(false); rideT = stateT;
   } else {
     resetPlayer();
     stopReplay(); paused = false; REC.length = 0; EVENTS.length = 0; PG_PASS.clear();
@@ -487,7 +493,7 @@ jumpBtn.addEventListener('click', () => { if (state === 'ride') jump(); });
 skipBtn.addEventListener('click', () => { if (state !== 'ride') return; rideS = HELI.skip(rideS).s; rideV = HELI.speed; camState.init = false; });
 $('toMenu').addEventListener('click', () => {
   stopReplay(); MODE = 'free'; if (HELI) { rideS = HELI.home; rideV = 0; } state = 'menu'; resetPlayer();
-  $('end').classList.add('hidden'); $('menu').classList.remove('hidden'); hud.style.display = 'none'; camState.init = false; rideUi(false);
+  $('end').classList.add('hidden'); $('menu').classList.remove('hidden'); hud.style.display = 'none'; camState.init = false; rideUi(false); featsChip();
 });
 chuteBtn.addEventListener('click', () => deploy());
 
@@ -506,6 +512,7 @@ function deploy() {
   else { toast('Harte Öffnung!'); shake = 1; }
   if (agl > 45) P.open = 150;
   P.openAgl = agl;
+  feats.event('deploy', { agl, t: P.flightT, perfect: P.flare === 500, dist: P.dist, drop: P.exitY - P.pos.y });
 }
 
 // ob: the tree, pole or rock that was hit (the body wraps round it); solid: a wall, a wire, a car: most of the speed is gone at once
@@ -513,6 +520,7 @@ const _spin = new THREE.Vector3();
 const ragGround = (x, z) => groundOrWater(x, z) - (isWater(x, z) ? 0.7 : 0);
 function crash(cause, ob = null, solid = !!ob) {
   if (state === 'crashed') return;
+  if (state === 'fly' || state === 'canopy' || state === 'slide') feats.event('crash', { cause, t: P.flightT, kmh: P.vel.length() * 3.6 });
   state = 'crashed'; stateT = 0; P.cause = cause; P.ended = false;
   const wet = isWater(P.pos.x, P.pos.z);
   shake = 1.5; sfx.crash(P.vel.length(), wet); P.thudT = 0;
@@ -561,6 +569,7 @@ function land(quality, onObstacle, slide = false) {
   P.drop = dropFor(P.pos.x, P.pos.y + SHOULDER_Y, P.pos.z, P.h);
   P.ended = false;                      // the result comes up 2.4 s later (see step)
   if (MODE === 'race') raceFinish(true);
+  { const f = nearLZ(); feats.event('land', { quality, slide, obstacle: onObstacle, dist: lzDist(), lz2: f !== W.lzs[0] && lzDist() < 40 }); }
   if (slide) { toast('BAUCHLANDUNG GESCHAFFT! 🤘'); sfx.win(); return; }
   const dist = lzDist();
   P.target = Math.round(Math.max(0, 1000 - dist * 12));
@@ -577,10 +586,10 @@ function land(quality, onObstacle, slide = false) {
 // ---- the parcours: the flight of this step against the rings
 function ringStep(px, py, pz) {
   for (const e of RINGS.check(px, py, pz, P.pos.x, P.pos.y, P.pos.z)) {
-    if (e.type === 'hit') { P.ringPts += e.pts; toast(`${e.centre ? 'MITTE! ' : ''}RING ${RINGS.hits}/${RINGS.n} +${e.pts}${e.mult > 1 ? ' ×' + e.mult : ''}`); toastCool = 0.7; sfx.ding(); }
+    if (e.type === 'hit') { feats.event('ring'); P.ringPts += e.pts; toast(`${e.centre ? 'MITTE! ' : ''}RING ${RINGS.hits}/${RINGS.n} +${e.pts}${e.mult > 1 ? ' ×' + e.mult : ''}`); toastCool = 0.7; sfx.ding(); }
     else if (toastCool <= 0) toast('Ring verpasst');
   }
-  if (RINGS.done && !P.ringsEnd) { P.ringsEnd = true; if (RINGS.hits === RINGS.n) { P.ringPts += 1500; toast('ALLE RINGE! +1500'); sfx.win(); } }
+  if (RINGS.done && !P.ringsEnd) { P.ringsEnd = true; if (RINGS.hits === RINGS.n) { feats.event('allRings'); P.ringPts += 1500; toast('ALLE RINGE! +1500'); sfx.win(); } }
 }
 // ---- the race: how far a pilot still has to go (under the canopy also the height that has to come down), the place right now
 const raceRem = (x, y, z, can) => { const d = Math.hypot(x - TX, z - TZ); return can ? Math.max(d, (y - LZ_Y) * 2.9) : d; };
@@ -625,12 +634,13 @@ function raceFinish(landed) {
   RS.dnf = !landed || RS.miss > 150; RS.pen = RS.dnf ? 0 : Math.max(0, RS.miss - TARGET_R) / 5; RS.final = RS.time + RS.pen;
   RS.place = RS.dnf ? COURSE.bots.length + 1 : 1 + COURSE.bots.filter(b => b.T < RS.final).length;
   P.raceBonus = RS.dnf ? 0 : PLACE_BONUS[RS.place - 1] || 0;
+  if (!RS.dnf && RS.place === 1) feats.event('win');
   // faster than ever before: this flight is the ghost from the next race on
   RS.old = GHOST ? GHOST.F : 0; RS.best = !RS.dnf && (!GHOST || RS.final < GHOST.F);
   if (RS.best && REC.length > 20) {
     RS.newGhost = { v: 1, sig: ghostSig(), F: +RS.final.toFixed(2), T: +RS.time.toFixed(2), track: packTrack(REC) };
     try { localStorage.setItem(GHOST_KEY, JSON.stringify(RS.newGhost)); } catch (e) {}
-    if (RS.old) P.ghostBonus = 1000;
+    if (RS.old) { P.ghostBonus = 1000; feats.event('ghost'); }
   }
 }
 
@@ -645,6 +655,7 @@ function showEnd(landed) {
   const rec = total > BEST[MODE];
   if (rec) { BEST[MODE] = total; try { localStorage.setItem(BEST_KEY[MODE], total); } catch (e) {} }
   if (MODE === 'race') raceFinish(false);
+  const news = feats.finish({ dist: P.dist, drop: P.exitY - P.pos.y, total });
   $('endTitle').textContent = !landed ? 'CRASH!' : MODE === 'race' ? (RS.dnf ? 'ZIEL VERFEHLT' : RS.place === 1 ? 'SIEG! 🏆' : 'PLATZ ' + RS.place) : rec && total > 0 ? 'NEUER REKORD!' : 'GELANDET!';
   const row = (a, b) => `<div class="row"><span>${a}</span><span>${b}</span></div>`;
   // the race: who came down when
@@ -662,7 +673,7 @@ function showEnd(landed) {
   }
   const drop = `${Math.round(P.exitY - P.pos.y).toLocaleString('de-CH')} m`;
   const dist = lzDist();
-  $('res').innerHTML = raceRows + (landed ? [
+  $('res').innerHTML = endRows(news) + raceRows + (landed ? [
     MODE === 'race' ? row('Platz-Bonus', P.raceBonus) : '',
     MODE === 'rings' ? row(`Ringe ${RINGS.hits}/${RINGS.n}${RINGS.hits === RINGS.n ? ' · alle!' : ''}`, P.ringPts) : '',
     row('Flugzeit', P.flightT.toFixed(1) + ' s'),
@@ -690,7 +701,7 @@ function showEnd(landed) {
     `<div class="row tot"><span>Total</span><span>0</span></div>`,
   ].join(''));
   $('end').classList.remove('hidden');
-  showBest();
+  showBest(); featsChip();
 }
 
 const BOX_BONUS = new Set(['Haus', 'Kirche', 'Kirchturm', 'Felsvorsprung', 'Felsbogen', 'Felsdach', 'Klemmblock', 'Kranausleger', 'Hochhaus', 'Altbau', 'Tribüne', 'Riesenrad', 'Hafenkran', 'Container', 'Fähranleger', 'Lagerhalle']);
@@ -698,6 +709,7 @@ const TOWN_WALL = new Set(['Hochhaus', 'Altbau', 'Tribüne']);
 const KNAPP_BONUS = { Hochhaus: 70, Altbau: 60, Tribüne: 150, Riesenrad: 300, Hafenkran: 250, Container: 60, Fähranleger: 80, Lagerhalle: 80, Flutlicht: 150, Antenne: 200, Uhrturm: 100, Felsvorsprung: 150, Felsbogen: 200, Felsdach: 200, Klemmblock: 200, Felswand: 12, Kran: 300, Kranausleger: 300, Rohbau: 150, Garage: 80, Brückenpfeiler: 150, Brücke: 150, Auto: 120, Laterne: 60, Felsblock: 100, Felsturm: 150, Kirchturm: 250, Burgturm: 200, Strommast: 150, Windrad: 150, Mast: 70, Kirche: 120, Haus: 90, Scheune: 90, Heustadel: 80, Hütte: 80, Silo: 90, Burg: 120, Baum: 25, Felsen: 30 };
 let toastCool = 0;
 function bonus(points, label, big = true) {
+  feats.event('bonus', { label, big });
   if (big) EVENTS.push({ t: P.flightT, label, pts: points });
   P.knapp += points;
   if (toastCool <= 0 || big) { toast(`${label} +${points}`); toastCool = 0.7; }
@@ -783,7 +795,7 @@ function flyStep(dt, inp) {
   const turn = aeroStep(P, inp.pitch, P.bank, dt);
   P.h = wrapAngle(P.h - turn * dt);
   P.gamma = P.gam;
-  if (P.stall && !wasStall) { toast('STRÖMUNGSABRISS!'); shake = Math.max(shake, 0.5); }
+  if (P.stall && !wasStall) { toast('STRÖMUNGSABRISS!'); shake = Math.max(shake, 0.5); feats.event('stall', { agl: P.pos.y - groundOrWater(P.pos.x, P.pos.z) }); }
   P.vel.set(Math.sin(P.h) * Math.cos(P.gamma), Math.sin(P.gamma), Math.cos(P.h) * Math.cos(P.gamma)).multiplyScalar(P.V);
   P.aoa = lerp(P.aoa, P.stall ? 0.7 : 0.05 + (P.cl - 0.5) * 0.35, dt * 4);
   // only for the eye (the flight above knows nothing of it): the arms steer ahead of the bank, a spring that overshoots a little;
@@ -815,11 +827,11 @@ function canopyStep(dt, inp) {
   P.bank = lerp(P.bank, roll * 0.35, dt * 3);
 
   // what the pilot hears and feels of it: the cloth rattles before the stall, bangs when it folds up and when it fills again
-  if (P.cst === 1 && !was) { toast('FULL STALL!'); shake = Math.max(shake, 0.6); canopyEvent('Full Stall'); }
+  if (P.cst === 1 && !was) { toast('FULL STALL!'); shake = Math.max(shake, 0.6); canopyEvent('Full Stall'); feats.event('fullStall'); }
   if (P.cst === 2 && was === 1) sfx.open();
   const rattle = P.cst === 1 ? 1 : P.cst ? 0 : P.sto;
   if (rattle > 0.02) { P.flapT -= dt; if (P.flapT <= 0) { P.flapT = sr(0.14, 0.3) * lerp(1.5, 0.7, rattle); sfx.flap(); } shake = Math.max(shake, 0.1 + 0.16 * rattle); }
-  if (Math.abs(P.cb) > 1.2 && !P.inSpiral) { P.inSpiral = true; toast('STEILSPIRALE!'); canopyEvent('Steilspirale'); } else if (Math.abs(P.cb) < 0.8) P.inSpiral = false;
+  if (Math.abs(P.cb) > 1.2 && !P.inSpiral) { P.inSpiral = true; toast('STEILSPIRALE!'); canopyEvent('Steilspirale'); feats.event('spiral'); } else if (Math.abs(P.cb) < 0.8) P.inSpiral = false;
 
   // The pendulum. The lines point where the air pulls: against gravity and against whatever the flight is doing just now
   // (braking: the wing stays behind and the pilot swings forward; a turn: he swings out; a dive: the wing is ahead). The wing
@@ -880,6 +892,7 @@ function step(dt) {
         fromExit(P.pos, 0, 0.6, 0.4);
       }
       P.exitY = P.pos.y;
+      feats.start({ map: MAP_ID, wait: HELI ? rideT : 0, exit: !HELI ? 'Fels' : HELI.kind === 'balloon' ? 'Ballon' : HELI.plane ? 'Flugzeug' : 'Heli' });
       rig.rotation.set(0, P.h, 0);
       sfx.whoosh();
     }
@@ -949,7 +962,7 @@ function step(dt) {
     if ((P.dam === 0 || P.dam === 1) && DAM.dist(P.pos.x, P.pos.z) < 14) P.damH = Math.min(P.damH, agl);
     if ((P.dam === 0 || P.dam === 1) && DAM.crossed(prevX, prevZ, P.pos.x, P.pos.z, 26)) {
       if (P.dam === 1) {
-        P.dam = 2; bonus(5000, 'ÜBER DIE STAUMAUER! 🏆'); sfx.ding(); shake = Math.max(shake, 0.8);
+        P.dam = 2; feats.event('dam'); bonus(5000, 'ÜBER DIE STAUMAUER! 🏆'); sfx.ding(); shake = Math.max(shake, 0.8);
         if (P.damH < 10) bonus(1500, 'HAARSCHARF ÜBER DIE KRONE!');
         try { localStorage.setItem('wingsuit-dam-' + MAP_ID, (+localStorage.getItem('wingsuit-dam-' + MAP_ID) || 0) + 1); } catch (e) {}
       } else { P.dam = -1; DAM.touch.off = true; if (MODE === 'free') toast('Ohne See-Berührung zählt die Mauer nicht'); }
@@ -1062,6 +1075,8 @@ function step(dt) {
       P.highT = (P.highT || 0) + dt;
       if (P.highT > 1.2 && P.mult > 1) { P.mult = 1; P.lowT = 0; toast('Multi verloren'); }
     }
+    feats.fly({ dt, V: P.V, agl, near, h: P.h, bank: P.bank, gam: P.gamma, stall: P.stall, armed: P.armed, mult: P.mult, prox: P.proxScore, y: P.pos.y,
+      edge: P.armed && !P.stall && P.V < AERO.VSTALL + 5, lowPass: agl < 10 && lzDist() < 30 });
     // UI prompts
     chuteBtn.style.display = P.flightT > 4 ? 'block' : 'none';
     const late = lzDist() < (MAP.late || 650);                       // (Landwasser: not yet at the viaduct, 420 m before the field)
@@ -1087,6 +1102,7 @@ function step(dt) {
     if (hitOb && P.pos.y < hitOb.top - 1) { P.pos.y = hitOb.top; return land(0, hitOb.kind); }
     if (hitBox) return crash(hitBox.kind, null, true);
     if (hitLine) return crash(hitLine, null, true);
+    feats.canopy({ dt });
     hint(agl < 5.5 && P.brake < 0.5 && !P.cst ? '⬇️ Jetzt bremsen!' : '');          // a full pull flares for about three seconds
   }
 }
