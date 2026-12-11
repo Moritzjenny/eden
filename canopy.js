@@ -34,7 +34,7 @@ const pill = x => 1 - x * x * x * x;     // the skins bulge between the ribs, le
 // ---------- cloth ----------
 // zero-porosity nylon: a little sheen, and the sun shines through it, so the side turned away from the sun glows.
 // inner: how dark the inside of a cell is (seen through the open nose)
-function nylon(params, inner = 0.5) {
+export function nylon(params, inner = 0.5) {
   const m = new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0, side: THREE.DoubleSide, ...params });
   m.onBeforeCompile = sh => {
     sh.fragmentShader = sh.fragmentShader

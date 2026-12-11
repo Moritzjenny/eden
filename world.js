@@ -121,23 +121,40 @@ export const MAPS = {
     // the cable cars run (lifts.json)
     models: 1, lifts: 1,
     suit: { CD0: 0.10, k: 0.193, G0: -0.29 },
-    // the sky (air.js): paragliders turning in the thermals in front of the Ebenalp, over the Schwendetal and the Wasserauen
-    // valley, by the Seealpsee and the Hoher Kasten; two lines from the launch on the Ebenalp (above the Äscher wall) down
-    // to the landing field at Wasserauen, flown twice each; gliders on the northern chain, the middle chain and from the
-    // Altmann to the Säntis. The transmitter on the Säntis (123.5 m); a pass close by the Äscher and over the summit
+    // the sky (air.js): some seventy paragliders a half hour (pg.js). Most launch on the Ebenalp (the north launch
+    // above the Äscher wall), climb in the thermal in front of it and go on along the chain (Chlus, Schäfler,
+    // Altenalptürm, Säntis, Marwees, Hundstein, Hüttentobel); some come over from the Schwägalp side and from the Hoher
+    // Kasten (Alp Sigel); a few only fly down. All land at Wasserauen, on the meadow beside the big car park (the
+    // player's), after a left-hand pattern (as the board there says); a north wind. Tandems from the Ebenalp, too.
+    // Gliders on the northern chain, the middle chain and from the Altmann to the Säntis. The transmitter on the Säntis
+    // (123.5 m); a pass close by the Äscher and over the summit
     air: {
-      para: [
-        { thermal: { c: [130, 140], r: 42, y: [1660, 1880], turns: 4, out: [420, 260], dir: 1 }, colors: ['#e8452c', '#f3c623'], phase: 0 },
-        { thermal: { c: [-330, 260], r: 45, y: [1860, 2080], turns: 5, out: [380, 360], dir: -1 }, colors: ['#1f6fd1', '#f4f4f0'], phase: 70 },
-        { thermal: { c: [470, 680], r: 40, y: [1380, 1600], turns: 4, out: [-360, -140], dir: 1 }, colors: ['#27a844', '#f4f4f0', '#1b1b1b'], phase: 35 },
-        { thermal: { c: [1500, -420], r: 45, y: [1250, 1460], turns: 4, out: [-320, 300], dir: -1 }, colors: ['#8b2fc9', '#ff8c1a'], phase: 120 },
-        { thermal: { c: [5050, -250], r: 48, y: [1760, 1980], turns: 4, out: [-380, -300], dir: 1 }, colors: ['#e0115f', '#00a0d6'], phase: 15 },
-        { thermal: { c: [-1350, 1250], r: 44, y: [1860, 2080], turns: 5, out: [400, -250], dir: -1 }, colors: ['#ffd400', '#222222'], phase: 160 },
-        { pts: [[-140,1616,-40],[-20,1614,40],[100,1583,190],[380,1530,360],[500,1510,400],[535,1495,315],[620,1480,280],[705,1465,315],[740,1450,400],[705,1435,485],[620,1420,520],[535,1405,485],[500,1391,400],[535,1376,315],[620,1361,280],[705,1346,315],[740,1331,400],[705,1316,485],[620,1301,520],[535,1286,485],[500,1271,400],[535,1257,315],[620,1242,280],[705,1227,315],[740,1212,400],[880,1176,230],[925,1167,191],[975,1154,249],[1051,1142,255],[1109,1129,205],[1115,1117,129],[1065,1105,71],[989,1092,65],[931,1080,115],[925,1067,191],[975,1055,249],[1051,1043,255],[1109,1030,205],[1115,1018,129],[1065,1005,71],[989,993,65],[931,981,115],[925,968,191],[1120,917,-60],[1040,904,-55],[960,891,-50],[870,876,-45]], period: 640, phase: 0, colors: ['#ff6a00', '#ffffff'] },
-        { pts: [[-120,1618,-20],[0,1616,70],[120,1571,330],[260,1516,640],[310,1496,760],[342,1482,838],[420,1469,870],[498,1455,838],[530,1442,760],[498,1428,682],[420,1415,650],[342,1401,682],[310,1388,760],[342,1375,838],[420,1361,870],[498,1348,838],[530,1334,760],[498,1321,682],[420,1307,650],[342,1294,682],[310,1280,760],[650,1217,560],[780,1175,330],[833,1164,287],[805,1153,220],[833,1141,153],[900,1130,125],[967,1118,153],[995,1106,220],[967,1095,287],[900,1083,315],[833,1071,287],[805,1060,220],[833,1048,153],[900,1037,125],[967,1025,153],[995,1013,220],[967,1002,287],[900,990,315],[833,979,287],[1110,919,40],[1060,906,-30],[960,890,-35],[880,877,-30]], period: 640, phase: 330, colors: ['#0090c8', '#c8e000'] },
-        { pts: [[-140,1616,-40],[-20,1614,40],[100,1583,190],[380,1530,360],[500,1510,400],[535,1495,315],[620,1480,280],[705,1465,315],[740,1450,400],[705,1435,485],[620,1420,520],[535,1405,485],[500,1391,400],[535,1376,315],[620,1361,280],[705,1346,315],[740,1331,400],[705,1316,485],[620,1301,520],[535,1286,485],[500,1271,400],[535,1257,315],[620,1242,280],[705,1227,315],[740,1212,400],[880,1176,230],[925,1167,191],[975,1154,249],[1051,1142,255],[1109,1129,205],[1115,1117,129],[1065,1105,71],[989,1092,65],[931,1080,115],[925,1067,191],[975,1055,249],[1051,1043,255],[1109,1030,205],[1115,1018,129],[1065,1005,71],[989,993,65],[931,981,115],[925,968,191],[1120,917,-60],[1040,904,-55],[960,891,-50],[870,876,-45]], period: 700, phase: 170, colors: ['#d81e2a', '#222222'] },
-        { pts: [[-120,1618,-20],[0,1616,70],[120,1571,330],[260,1516,640],[310,1496,760],[342,1482,838],[420,1469,870],[498,1455,838],[530,1442,760],[498,1428,682],[420,1415,650],[342,1401,682],[310,1388,760],[342,1375,838],[420,1361,870],[498,1348,838],[530,1334,760],[498,1321,682],[420,1307,650],[342,1294,682],[310,1280,760],[650,1217,560],[780,1175,330],[833,1164,287],[805,1153,220],[833,1141,153],[900,1130,125],[967,1118,153],[995,1106,220],[967,1095,287],[900,1083,315],[833,1071,287],[805,1060,220],[833,1048,153],[900,1037,125],[967,1025,153],[995,1013,220],[967,1002,287],[900,990,315],[833,979,287],[1110,919,40],[1060,906,-30],[960,890,-35],[880,877,-30]], period: 700, phase: 520, colors: ['#5a3fc0', '#ff9fd0'] },
-      ],
+      pg: {
+        wind: [0, 1.6], period: 1800,
+        thermals: [
+          { name: 'Ebenalp', at: [230, -80], r: 75, w: 3.4, top: 2350, dir: 1 },
+          { name: 'Chlus', at: [-650, 300], r: 70, w: 3.2, top: 2450, dir: -1 },
+          { name: 'Schäfler', at: [-1700, 650], r: 80, w: 3.6, top: 2650, dir: 1 },
+          { name: 'Altenalptürm', at: [-2350, 1050], r: 80, w: 3.7, top: 2750, dir: -1 },
+          { name: 'Marwees', at: [-800, 2300], r: 75, w: 3.4, top: 2600, dir: 1 },
+          { name: 'Hundstein', at: [-1000, 3300], r: 75, w: 3.3, top: 2650, dir: -1 },
+          { name: 'Säntis', at: [-4700, 2700], r: 90, w: 3.8, top: 2950, dir: 1 },
+          { name: 'Alp Sigel', at: [1700, 1250], r: 75, w: 3.3, top: 2450, dir: -1 },
+          { name: 'Hoher Kasten', at: [5150, -150], r: 80, w: 3.4, top: 2400, dir: 1 },
+          { name: 'Hüttentobel', at: [450, 650], r: 70, w: 2.8, top: 2050, dir: -1 },
+        ],
+        launches: [{ name: 'Ebenalp', h: Math.PI + 0.12, slots: [[-340, -90], [-312, -92], [-284, -95], [-256, -99]] }],
+        fields: [{ name: 'Wasserauen', at: [910, -190], h: Math.PI, fin: 220, base: 150, down: 200, A: [1080, -230], via: [[3500, -450], [2300, -950], [-1300, 700], [-650, 300], [150, -100], [-700, 1400], [300, 600], [1700, 1250], [3300, 600]] }],
+        groups: [
+          { n: 18, tandem: 0.4, route: [{ launch: 0 }, { th: 0, top: [1900, 2300] }, { th: 1, top: [2000, 2400], p: 0.4 }, 'home'] },
+          { n: 18, route: [{ launch: 0 }, { th: 0, top: [2150, 2350] }, { th: 1, top: [2250, 2450] }, { th: 2, top: [2400, 2650] }, { th: 3, top: [2500, 2750] }, { th: 2, top: [2400, 2600], p: 0.6 }, { th: 1, top: [2200, 2400], p: 0.5 }, 'home'] },
+          { n: 8, route: [{ launch: 0 }, { th: 0, top: [2200, 2350] }, { th: 1, top: [2300, 2450] }, { th: 4, top: [2400, 2600] }, { th: 9, top: [1900, 2050], p: 0.6 }, 'home'] },
+          { n: 8, route: [{ air: [-4300, 2600, 1900, 2.0] }, { th: 6, top: [2750, 2950], p: 0.5 }, { th: 3, top: [2500, 2750] }, { th: 2, top: [2400, 2650] }, { th: 1, top: [2200, 2450] }, { th: 0, top: [2100, 2300], p: 0.5 }, 'home'] },
+          { n: 6, route: [{ launch: 0 }, { th: 0, top: [2250, 2350] }, { th: 1, top: [2350, 2450] }, { th: 2, top: [2500, 2650] }, { th: 3, top: [2600, 2750] }, { th: 6, top: [2800, 2950] }, { th: 3, top: [2500, 2700], p: 0.7 }, { th: 2, top: [2400, 2600] }, 'home'] },
+          { n: 7, route: [{ air: [5000, 1850, -150, -1.6] }, { th: 8, top: [2350, 2450] }, { th: 7, top: [2300, 2450], p: 0.7 }, 'home'] },
+          { n: 5, lose: { turns: 1 }, route: [{ launch: 0 }, 'home'] },
+        ],
+      },
       gliders: [
         { ridge: { a: [-5069, 3113], b: [-2398, 888], side: 1, r: 170, y: [2600, 2380], wave: 25 }, v: 31, phase: 0, trim: '#d2232a' },
         { ridge: { a: [-1050, 3800], b: [-760, 2350], side: 1, r: 160, y: [2360, 2300], wave: 20 }, v: 29, phase: 90, trim: '#1d5fbf' },
@@ -168,6 +185,7 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
   const S = T.meta.spots;
   const W = { scene, renderer, sunDir, fog, T, X0: T.X0, X1: T.X1, Z0: T.Z0, Z1: T.Z1, boxes: NONE, gates: NONE, wires: NONE, fences: NONE, traffic: NONE, falls: NONE, SEA_Y: 0 };
   const groundH = W.groundH = W.groundOrWater = T.heightAt;
+  W.coarseH = T.coarseAt;                       // (the same on every device, whatever tiles are in: the paragliders are flown on it)
   // water: the ground is its surface (the elevation model has the lakes level), the terrain knows where it is
   const lakes = T.meta.lakes || [];
   W.waterDist = T.waterDist;
@@ -380,6 +398,7 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
   W.stats = () => ({ tiles: T.stats.shown, built: T.stats.built, photos: T.stats.tex, loaded: T.stats.texLoaded, failed: T.stats.texFail, ...forest.stats(), ...(houses ? houses.stats() : {}) });
   W.update = (dt, time, camera, focus) => {
     T.update(camera, focus);
+    if (W.air) W.air.frame(camera);
     forest.update(camera.position);
     if (houses) houses.update(camera.position);
     for (const f of W.beams) {

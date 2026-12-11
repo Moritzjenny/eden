@@ -1,10 +1,12 @@
 import * as THREE from './vendor/three.module.min.js';
+import { makeSky, simSteps, planPilots, poseAt, rng } from './pg.js';
+import { createNear, createFar, paintAtlas } from './pgmodel.js';
 
 // ============================================================
-//  The sky over a map (MAP.air): paragliders turning in thermals or coming down from the launch to the landing field,
-//  gliders soaring the ridges; the tall masts (a transmitter tower) and the places that are worth a close pass.
-//  Every craft flies a line of its own at its own speed, and where it is depends only on the clock of the sky: the
-//  replay puts that clock back (snap / show) and everything is where it was.
+//  The sky over a map (MAP.air): paragliders (air.pg: who launches where, the thermals, the landing field; pg.js flies
+//  them, pgmodel.js draws them), gliders soaring the ridges; the tall masts (a transmitter tower) and the places that are
+//  worth a close pass. Where everything is depends only on the clock of the sky: the replay puts that clock back
+//  (snap / show) and everything is where it was.
 //  What a pilot can hit of all that, and what counts as a close pass, is check().
 // ============================================================
 
@@ -42,18 +44,6 @@ function line(points, v, closed) {
   return { X, Y, Z, HD, BK, PT, n: m, ds, L, closed };
 }
 
-// a paraglider in a thermal: some turns while climbing from y[0] to y[1], then out along `out` and back, sinking, to the
-// bottom of the thermal
-function thermal(c) {
-  const [cx, cz] = c.c, r = c.r, dir = c.dir || 1, turns = c.turns || 4, a0 = c.a0 || 0, n = turns * 8, [y0, y1] = c.y;
-  const pts = [];
-  for (let i = 0; i < n; i++) { const a = a0 + dir * i * Math.PI / 4; pts.push([cx + r * Math.cos(a), y0 + (y1 - y0) * i / n, cz + r * Math.sin(a)]); }
-  const [ox, oz] = c.out, L = Math.hypot(ox, oz), w = c.wide || 160, px = -oz / L * w * dir, pz = ox / L * w * dir, dy = y1 - y0;
-  pts.push([cx + ox * 0.45, y1 - dy * 0.15, cz + oz * 0.45], [cx + ox, y1 - dy * 0.38, cz + oz], [cx + ox + px * 0.5, y1 - dy * 0.5, cz + oz + pz * 0.5],
-    [cx + ox * 0.9 + px, y1 - dy * 0.6, cz + oz * 0.9 + pz], [cx + ox * 0.4 + px * 0.8, y1 - dy * 0.8, cz + oz * 0.4 + pz * 0.8], [cx + px * 0.25 - ox * 0.02, y0 + dy * 0.02, cz + pz * 0.25 - oz * 0.02]);
-  return pts;
-}
-
 // a glider on a ridge: out along one side of a long oval, back along the other; ya at the end a, yb at the end b
 function ridge(c) {
   const [ax, az] = c.a, [bx, bz] = c.b, L = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / L, uz = (bz - az) / L;
@@ -80,48 +70,6 @@ function quad(L, a, b, c, d, ca, cb = ca) {
   L.c.push(...ca, ...ca, ...ca, ...cb, ...cb, ...cb);
 }
 const rgb = h => { const c = new THREE.Color(h); return [c.r, c.g, c.b]; };
-
-// paraglider: pilot at the origin, nose towards +z, left +x; the wing arched 7 m above him
-function paraglider(colors) {
-  const SPAN = 20, R = 7.2, TH = 0.68, H = 7.4, L = { p: [], c: [] };
-  const prof = [0, 0.04, 0.12, 0.25, 0.45, 0.7, 1];
-  const yt = x => 0.6 * (0.2969 * Math.sqrt(x) - 0.126 * x - 0.3516 * x * x + 0.2843 * x ** 3 - 0.1015 * x ** 4);
-  const cols = colors.map(rgb), under = cols.map(c => c.map(v => v * 0.82));
-  const P = (u, f, top) => {                     // u -1..1 across, f 0 (leading edge) .. 1 (trailing edge)
-    const th = u * TH, ch = 2.75 * Math.sqrt(1 - 0.72 * u * u), nx = Math.sin(th), ny = Math.cos(th);
-    const t = (top ? 1 : -0.25) * yt(f) * ch, z = ch * (0.32 - f) - 0.25 * u * u;
-    return [R * nx + nx * t, H - R + R * ny + ny * t - 0.12 * (f - 0.3) * ch, z];
-  };
-  for (let i = 0; i < SPAN; i++) {
-    const u0 = -1 + 2 * i / SPAN, u1 = -1 + 2 * (i + 1) / SPAN, ct = cols[i % cols.length], cu = under[i % cols.length];
-    for (let k = 0; k < prof.length - 1; k++) {
-      const f0 = prof[k], f1 = prof[k + 1];
-      quad(L, P(u0, f0, true), P(u0, f1, true), P(u1, f1, true), P(u1, f0, true), ct);      // top, seen from above
-      quad(L, P(u0, f0, false), P(u1, f0, false), P(u1, f1, false), P(u0, f1, false), cu);  // bottom
-    }
-    // the open nose of the cells: a dark slot
-    quad(L, P(u0, 0, false), P(u0, 0, true), P(u1, 0, true), P(u1, 0, false), [0.12, 0.12, 0.14]);
-  }
-  for (const u of [-1, 1]) for (let k = 0; k < prof.length - 1; k++) {      // the closed tips
-    const a = P(u, prof[k], true), b = P(u, prof[k + 1], true), c = P(u, prof[k + 1], false), d = P(u, prof[k], false);
-    if (u < 0) quad(L, a, b, c, d, under[0]); else quad(L, a, d, c, b, under[0]);
-  }
-  const wing = new THREE.Mesh(tris(L), new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide, emissive: 0x262626 }));   // (the sun shines through the cloth)
-  // the lines: from the underside to the two risers
-  const lp = [];
-  for (const u of [-0.95, -0.7, -0.45, -0.2, 0.2, 0.45, 0.7, 0.95]) for (const f of [0.08, 0.4, 0.8]) {
-    const a = P(u, f, false); lp.push(...a, u > 0 ? 0.22 : -0.22, 1.3, f > 0.6 ? -0.12 : 0.05);
-  }
-  const lg = new THREE.BufferGeometry(); lg.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
-  const lines = new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: '#2b2b2b', transparent: true, opacity: 0.55 }));
-  // the pilot sitting in his harness, legs in the pod
-  const g = new THREE.Group(), dark = new THREE.MeshLambertMaterial({ color: '#2a2d33' }), helmet = new THREE.MeshLambertMaterial({ color: colors[0] });
-  const torso = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.66, 0.34), dark); torso.position.set(0, 0.95, -0.08); torso.rotation.x = -0.35;
-  const pod = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.34, 1.15), dark); pod.position.set(0, 0.6, 0.42);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.16, 10, 8), helmet); head.position.set(0, 1.38, -0.18);
-  g.add(wing, lines, torso, pod, head);
-  return g;
-}
 
 // glider: centre of the wing at the origin, nose towards +z, left +x; 15 m span
 function glider(trim) {
@@ -186,13 +134,6 @@ function tower(m) {
 // ---------------------------------------------------------------- the sky
 export function buildAir(W, cfg) {
   const scene = W.scene, crafts = [];
-  for (const c of cfg.para || []) {
-    const pg = !!c.thermal, v = c.v || (pg ? 10 : 10.5);
-    const L = line(c.thermal ? thermal(c.thermal) : c.pts, v, !!c.thermal);
-    const obj = paraglider(c.colors || ['#e8452c', '#f3c623']);
-    obj.rotation.order = 'YXZ'; scene.add(obj);
-    crafts.push({ kind: 'pg', L, v, obj, phase: c.phase || 0, period: c.period || 0, land: c.land });
-  }
   for (const c of cfg.gliders || []) {
     const v = c.v || 30, L = line(c.ridge ? ridge(c.ridge) : c.pts, v, true);
     const obj = glider(c.trim); obj.rotation.order = 'YXZ'; scene.add(obj);
@@ -218,15 +159,9 @@ export function buildAir(W, cfg) {
       const f = s / L.ds, i = Math.min(L.n - 1, Math.floor(f)), j = L.closed ? (i + 1) % L.n : Math.min(L.n - 1, i + 1), t = f - Math.floor(f);
       const x = L.X[i] + (L.X[j] - L.X[i]) * t, y = L.Y[i] + (L.Y[j] - L.Y[i]) * t, z = L.Z[i] + (L.Z[j] - L.Z[i]) * t;
       const h = L.HD[i] + wrap(L.HD[j] - L.HD[i]) * t, b = L.BK[i] + (L.BK[j] - L.BK[i]) * t, p = L.PT[i] + (L.PT[j] - L.PT[i]) * t;
-      c.pos.set(x, y, z); c.h = h; c.b = b; c.agl = L.closed ? 1e9 : y - L.Y[L.n - 1];
-      if (c.kind === 'pg') {
-        // the wing pitches a little with the brake in the turns, the pilot swings out under it
-        c.obj.position.set(x, y, z);
-        c.obj.rotation.set(-0.06 + Math.abs(b) * 0.1 + Math.sin(clock * 1.3 + c.i) * 0.025, h, b * 0.9 + Math.sin(clock * 0.9 + c.i * 2) * 0.03);
-      } else {
-        c.obj.position.set(x, y, z);
-        c.obj.rotation.set(-p, h, b);
-      }
+      c.pos.set(x, y, z); c.h = h; c.b = b;
+      c.obj.position.set(x, y, z);
+      c.obj.rotation.set(-p, h, b);
       c.obj.updateMatrix();
     }
   }
@@ -244,7 +179,6 @@ export function buildAir(W, cfg) {
   }
   function hitCraft(c, x, y, z) {
     const [lx, ly, lz] = local(c, x, y, z);
-    if (c.kind === 'pg') return (lx / 5.1) ** 2 + ((ly - 3.9) / 4.3) ** 2 + (lz / 2.0) ** 2 < 1;
     if (Math.abs(lx) < 7.9 && Math.abs(ly - 0.55) < 0.75 && lz < 1.3 && lz > -0.6) return true;      // wing
     if (Math.abs(lx) < 0.7 && Math.abs(ly) < 0.8 && lz > -4.4 && lz < 3.7) return true;               // fuselage
     return Math.abs(lx) < 1.6 && ly > 0 && ly < 1.6 && lz < -3.1 && lz > -4.5;                        // tail
@@ -255,15 +189,15 @@ export function buildAir(W, cfg) {
       if (!c.on) continue;
       const dx = qx - c.pos.x, dy = qy - c.pos.y, dz = qz - c.pos.z;
       if (Math.abs(dx) > 60 || Math.abs(dz) > 60 || Math.abs(dy) > 60) continue;
-      if (c.agl < 25) continue;                  // on final the pilot down there looks after himself
       for (let k = 1; k <= 4; k++) {
         const f = k / 4;
-        if (hitCraft(c, px + (qx - px) * f, py + (qy - py) * f, pz + (qz - pz) * f)) { hit = c.kind === 'pg' ? 'Gleitschirm' : 'Segelflugzeug'; break; }
+        if (hitCraft(c, px + (qx - px) * f, py + (qy - py) * f, pz + (qz - pz) * f)) { hit = 'Segelflugzeug'; break; }
       }
       if (hit) break;
-      const d = Math.hypot(dx, dy - (c.kind === 'pg' ? 3.8 : 0), dz), key = 'air' + c.i;
-      if (fly && !seen.has(key) && d < (c.kind === 'pg' ? 17 : 22)) { seen.add(key); c.kind === 'pg' ? bonus(500, 'KNAPP AM GLEITSCHIRM! 🪂') : bonus(700, 'KNAPP AM SEGELFLIEGER!'); }
+      const d = Math.hypot(dx, dy, dz), key = 'air' + c.i;
+      if (fly && !seen.has(key) && d < 22) { seen.add(key); bonus(700, 'KNAPP AM SEGELFLIEGER!'); }
     }
+    if (!hit && sky) hit = sky.check(px, py, pz, qx, qy, qz, fly, seen, bonus);
     for (const m of masts) {
       const dx = qx - m.at[0], dz = qz - m.at[1], hy = qy - m.y0;
       if (Math.abs(dx) > 40 || Math.abs(dz) > 40 || hy > m.H + 20 || hy < 0) continue;
@@ -278,15 +212,167 @@ export function buildAir(W, cfg) {
     return hit;
   }
 
+  // the paragliders (pg.js flies them, pgmodel.js draws them)
+  const sky = cfg.pg ? pgSky(W, cfg.pg, () => clock) : null;
+
   return {
     update(dt) { clock += dt; pose(); },
+    frame(camera) { if (sky) sky.frame(camera); },
+    pg: sky,
     check,
     snap: () => clock,
     show(t) { if (t !== undefined && t !== null) { clock = t; pose(); } },
     crafts, masts,
     // for tests: the lowest clearance over the ground of each craft along its whole line
     clearance(groundH) {
-      return crafts.map(c => { let lo = 1e9, at = null; const L = c.L, n = L.closed ? L.n : L.n - Math.round(60 / L.ds); for (let i = 0; i < n; i += 2) { const d = L.Y[i] - groundH(L.X[i], L.Z[i]); if (d < lo) { lo = d; at = [Math.round(L.X[i]), Math.round(L.Y[i]), Math.round(L.Z[i])]; } } return { kind: c.kind, len: Math.round(L.L), t: Math.round(L.L / c.v), lo: Math.round(lo), at }; });
+      return crafts.map(c => { let lo = 1e9, at = null; const L = c.L, n = L.n; for (let i = 0; i < n; i += 2) { const d = L.Y[i] - groundH(L.X[i], L.Z[i]); if (d < lo) { lo = d; at = [Math.round(L.X[i]), Math.round(L.Y[i]), Math.round(L.Z[i])]; } } return { kind: c.kind, len: Math.round(L.L), t: Math.round(L.L / c.v), lo: Math.round(lo), at }; });
     },
+  };
+}
+
+// ---------------------------------------------------------------- the paragliders
+// Every pilot is flown once (a slice of a few ms a frame, the ones in the air at the moment first); then his timeline
+// says where he is at any time of the period. The six nearest (within 320 m) get a full model each, all the others are
+// drawn as one batch of plain wings.
+const NEAR = 6, NEAR_R = 320, FAR_R = 9000;
+function pgSky(W, cfg, getClock) {
+  const scene = W.scene, ground = W.coarseH || W.groundH, per = cfg.period || 1800;
+  const sky = makeSky(cfg, ground);
+  const fields = (cfg.fields || []).map(f => ({ ...f, y: ground(f.at[0], f.at[1]) }));
+  const launches = cfg.launches || [];
+  const plan = planPilots(cfg, cfg.seed || 7);
+  // how each one looks: the wing (tandems their own two), suit, helmet, harness, the colours of the lines
+  const r = rng(991), order = Array.from({ length: 14 }, (_, i) => i);
+  for (let i = order.length - 1; i > 0; i--) { const j = Math.floor(r() * (i + 1)); [order[i], order[j]] = [order[j], order[i]]; }
+  let nd = 0;
+  for (const p of plan) {
+    p.design = p.tandem ? 14 + (nd & 1) : order[nd % 14]; nd++;
+    p.suit = Math.floor(r() * 10); p.helmet = Math.floor(r() * 8); p.harnessCol = Math.floor(r() * 5); p.lineCol = Math.floor(r() * 3);
+  }
+  const P = plan.map(p => ({ p, tl: null, it: null, pose: {}, vis: false, d: 1e9, slot: -1, slope: 0, slopeAt: -1 }));
+  const local = e => (((getClock() - e.p.start) % per) + per) % per;
+  // fly them: those in the air now first
+  const queue = P.slice().sort((a, b) => local(a) - local(b));
+  let budget = cfg.budget || 6;
+  function simulate() {
+    const t0 = performance.now();
+    while (queue.length && performance.now() - t0 < budget) {
+      const e = queue[0];
+      if (!e.it) e.it = simSteps(e.p, sky, fields, launches, per);
+      const res = e.it.next();
+      if (res.done) { e.tl = res.value; e.it = null; queue.shift(); }
+    }
+  }
+  // the models
+  const atlas = paintAtlas();
+  const far = createFar(atlas, P.length);
+  scene.add(far.mesh);
+  const slots = [];
+  for (let k = 0; k < NEAR; k++) { const m = createNear(atlas); m.group.visible = false; scene.add(m.group); slots.push({ m, e: null, n: 0 }); }
+  const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  let frameNo = 0;
+  const cand = [];
+  function frame(camera) {
+    if (queue.length) simulate();
+    frameNo++;
+    const cx = camera.position.x, cy = camera.position.y, cz = camera.position.z, time = getClock();
+    cand.length = 0;
+    for (const e of P) {
+      e.vis = false;
+      if (!e.tl) continue;
+      const lt = local(e);
+      if (lt > e.tl.dur) continue;
+      const o = poseAt(e.tl, lt, e.pose);
+      if (o.mode >= 5.97) continue;
+      e.vis = true;
+      e.d = Math.hypot(o.x - cx, o.y - cy, o.z - cz);
+      if (e.d < NEAR_R) cand.push(e);
+    }
+    // the nearest get the full models (one keeps his while he is in range)
+    cand.sort((a, b) => a.d - b.d);
+    const want = new Set(cand.slice(0, NEAR));
+    for (const s of slots) if (s.e && (!s.e.vis || !want.has(s.e))) { s.e.slot = -1; s.e = null; s.m.group.visible = false; }
+    for (const e of want) {
+      if (e.slot >= 0) continue;
+      const s = slots.find(s => !s.e);
+      if (!s) break;
+      s.e = e; e.slot = slots.indexOf(s); s.m.setPilot(e.p); s.n = 0;
+    }
+    far.begin();
+    for (const e of P) {
+      if (!e.vis) continue;
+      const o = e.pose;
+      if (e.slot >= 0) {
+        const s = slots[e.slot], g = s.m.group;
+        g.position.set(o.x, o.y, o.z); g.rotation.y = o.h; g.visible = true;
+        // the shape: every frame close by, less often further out
+        const every = e.d < 80 ? 1 : e.d < 180 ? 2 : 3;
+        if (s.n++ % every === 0) {
+          const ch = Math.cos(o.h), sh = Math.sin(o.h);
+          o.speed = Math.hypot(o.vx, o.vz); o.time = time; o.dist = e.d;
+          o.ground = (lx, lz) => ground(o.x + lx * ch + lz * sh, o.z - lx * sh + lz * ch);
+          s.m.update(o);
+        }
+        continue;
+      }
+      if (e.d > FAR_R) continue;
+      const lying = o.mode < 1 || o.mode >= 3.5;
+      if (lying && (e.slopeAt < 0 || Math.abs(e.slopeAt - time) > 5)) {
+        const bx = o.x - Math.sin(o.h) * 6, bz = o.z - Math.cos(o.h) * 6;
+        e.slope = Math.atan((ground(bx, bz) - ground(o.x, o.z)) / 6); e.slopeAt = time;
+      }
+      far.add(o.x, o.y, o.z, o.h, o.bank, o.pitch, e.p.design, e.p.tandem ? 1.3 : 1, lying, e.slope, o.mode >= 4 ? smooth(4.1, 4.95, o.mode) : 0);
+    }
+    far.end();
+  }
+
+  // ---------------------------------------------------------------- hits and close passes
+  // In the frame of a wing (heading, then bank and pitch undone): the wing is a curved slab along its arc, the lines a fan
+  // under it, the pilot a ball at the hang point. A tandem is 1.3 times as big.
+  const L = [0, 0, 0];
+  function toWing(o, x, y, z) {
+    const dx = x - o.x, dy = y - o.y, dz = z - o.z, ch = Math.cos(o.h), sh = Math.sin(o.h);
+    const lx = dx * ch - dz * sh, lz = dx * sh + dz * ch, cb = Math.cos(o.bank), sb = Math.sin(o.bank);
+    const x1 = lx * cb - dy * sb, y1 = lx * sb + dy * cb, cp = Math.cos(o.pitch), sp = Math.sin(o.pitch);
+    L[0] = x1; L[1] = y1 * cp + lz * sp; L[2] = -y1 * sp + lz * cp;
+    return L;
+  }
+  function hitWing(e, x, y, z) {
+    const sc = e.p.tandem ? 1.3 : 1, [lx, ly, lz] = toWing(e.pose, x, y, z), ax = Math.abs(lx) / sc, yy = ly / sc, zz = lz / sc;
+    if (ax > 5 || yy < -1.3 || yy > 8.2 || zz < -2.3 || zz > 1.3) return false;
+    const ya = 7.3 - 2.4 * Math.pow(Math.min(1, ax / 4.6), 2.2);
+    if (Math.abs(yy - ya) < 0.55 && zz > -2.1 + 0.6 * ax / 4.6 && zz < 0.95) return true;      // the wing
+    if (yy > 0.4 && yy < ya - 0.3 && ax < 0.3 + yy / ya * 4.4 && Math.abs(zz + 0.3) < 0.9) return true;   // the lines
+    return Math.hypot(lx / sc, yy + 0.35, zz - 0.1) < 0.75;                                       // pilot and harness
+  }
+  function check(px, py, pz, qx, qy, qz, fly, seen, bonus) {
+    let n = 0;
+    for (const e of P) {
+      if (!e.vis) continue;
+      const o = e.pose;
+      if (o.mode < 1.9 || o.mode >= 3) continue;
+      const dx = qx - o.x, dy = qy - o.y, dz = qz - o.z;
+      if (Math.abs(dx) > 90 || Math.abs(dz) > 90 || Math.abs(dy) > 90) continue;
+      if (Math.hypot(dx, dy, dz) < 90) n++;
+      if (Math.abs(dx) > 40 || Math.abs(dz) > 40 || dy < -12 || dy > 25) continue;
+      if (o.y - W.groundH(o.x, o.z) < 25) continue;                // on final the pilot down there looks after himself
+      for (let k = 1; k <= 4; k++) {
+        const f = k / 4;
+        if (hitWing(e, px + (qx - px) * f, py + (qy - py) * f, pz + (qz - pz) * f)) return 'Gleitschirm';
+      }
+      const sc = e.p.tandem ? 1.3 : 1, d = Math.hypot(dx, dy - 6 * sc, dz), key = 'pg' + e.p.id;
+      if (fly && !seen.has(key) && d < 16 * sc) { seen.add(key); bonus(e.p.tandem ? 600 : 500, e.p.tandem ? 'KNAPP AM TANDEM! 🪂' : 'KNAPP AM GLEITSCHIRM! 🪂'); }
+    }
+    if (fly && n >= 3 && !seen.has('pulk')) { seen.add('pulk'); bonus(900, 'MITTEN IM PULK! 🪂🪂🪂'); }
+    return null;
+  }
+
+  return {
+    frame, check, pilots: P,
+    get pending() { return queue.length; },
+    setBudget(ms) { budget = ms; },
+    // for tests: fly them all now
+    simulateAll() { const b = budget; budget = 1e9; simulate(); budget = b; },
+    sky, fields,
   };
 }
