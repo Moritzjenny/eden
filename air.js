@@ -183,7 +183,7 @@ export function buildAir(W, cfg) {
     if (Math.abs(lx) < 0.7 && Math.abs(ly) < 0.8 && lz > -4.4 && lz < 3.7) return true;               // fuselage
     return Math.abs(lx) < 1.6 && ly > 0 && ly < 1.6 && lz < -3.1 && lz > -4.5;                        // tail
   }
-  function check(px, py, pz, qx, qy, qz, fly, seen, bonus) {
+  function check(px, py, pz, qx, qy, qz, fly, seen, bonus, near) {
     let hit = null;
     for (const c of crafts) {
       if (!c.on) continue;
@@ -197,7 +197,7 @@ export function buildAir(W, cfg) {
       const d = Math.hypot(dx, dy, dz), key = 'air' + c.i;
       if (fly && !seen.has(key) && d < 22) { seen.add(key); bonus(700, 'KNAPP AM SEGELFLIEGER!'); }
     }
-    if (!hit && sky) hit = sky.check(px, py, pz, qx, qy, qz, fly, seen, bonus);
+    if (!hit && sky) hit = sky.check(px, py, pz, qx, qy, qz, fly, seen, bonus, near);
     for (const m of masts) {
       const dx = qx - m.at[0], dz = qz - m.at[1], hy = qy - m.y0;
       if (Math.abs(dx) > 40 || Math.abs(dz) > 40 || hy > m.H + 20 || hy < 0) continue;
@@ -270,7 +270,7 @@ function pgSky(W, cfg, getClock) {
   const slots = [];
   for (let k = 0; k < NEAR; k++) { const m = createNear(atlas); m.group.visible = false; scene.add(m.group); slots.push({ m, e: null, n: 0 }); }
   const smooth = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
-  let frameNo = 0;
+  let frameNo = 0, riding = null;
   const cand = [];
   function frame(camera) {
     if (queue.length) simulate();
@@ -305,6 +305,7 @@ function pgSky(W, cfg, getClock) {
       if (e.slot >= 0) {
         const s = slots[e.slot], g = s.m.group;
         g.position.set(o.x, o.y, o.z); g.rotation.y = o.h; g.visible = true;
+        s.m.rig.visible = e.p.id !== riding;                       // seen from his own helmet: not himself
         // the shape: every frame close by, less often further out
         const every = e.d < 80 ? 1 : e.d < 180 ? 2 : 3;
         if (s.n++ % every === 0) {
@@ -345,7 +346,8 @@ function pgSky(W, cfg, getClock) {
     if (yy > 0.4 && yy < ya - 0.3 && ax < 0.3 + yy / ya * 4.4 && Math.abs(zz + 0.3) < 0.9) return true;   // the lines
     return Math.hypot(lx / sc, yy + 0.35, zz - 0.1) < 0.75;                                       // pilot and harness
   }
-  function check(px, py, pz, qx, qy, qz, fly, seen, bonus) {
+  // near(id, metres, tandem): every pilot in the air within 60 m (for the replay: his helmet camera)
+  function check(px, py, pz, qx, qy, qz, fly, seen, bonus, near) {
     let n = 0;
     for (const e of P) {
       if (!e.vis) continue;
@@ -353,7 +355,9 @@ function pgSky(W, cfg, getClock) {
       if (o.mode < 1.9 || o.mode >= 3) continue;
       const dx = qx - o.x, dy = qy - o.y, dz = qz - o.z;
       if (Math.abs(dx) > 90 || Math.abs(dz) > 90 || Math.abs(dy) > 90) continue;
-      if (Math.hypot(dx, dy, dz) < 90) n++;
+      const d3 = Math.hypot(dx, dy - 3, dz);
+      if (d3 < 90) n++;
+      if (fly && near && d3 < 60) near(e.p.id, d3, !!e.p.tandem);
       if (Math.abs(dx) > 40 || Math.abs(dz) > 40 || dy < -12 || dy > 25) continue;
       if (o.y - W.groundH(o.x, o.z) < 25) continue;                // on final the pilot down there looks after himself
       for (let k = 1; k <= 4; k++) {
@@ -367,8 +371,30 @@ function pgSky(W, cfg, getClock) {
     return null;
   }
 
+  // the eye of a pilot (his helmet camera) at the clock now: where, and which way is up as he leans in a turn
+  const byId = new Map(P.map(e => [e.p.id, e])), _eo = {};
+  function eye(id, out = {}) {
+    const e = byId.get(id);
+    if (!e || !e.tl) return null;
+    const lt = local(e);
+    if (lt > e.tl.dur) return null;
+    const o = poseAt(e.tl, lt, _eo);
+    // in the model's frame (hang point, z ahead): a little over the helmet; the tandem pilot sits behind his passenger
+    const fly = o.mode >= 1.9 && o.mode < 3, rho = fly ? o.bank - o.lag : 0, cr = Math.cos(rho), sr = Math.sin(rho);
+    const ex = 0, ey = e.p.tandem ? 0.55 : 0.45, ez = e.p.tandem ? -0.62 : -0.33;
+    // the pilot swings with the bank about the hang point (roll), then the heading
+    const lx = cr * ex + sr * ey, ly = -sr * ex + cr * ey, ch = Math.cos(o.h), sh = Math.sin(o.h);
+    out.x = o.x + lx * ch + ez * sh; out.y = o.y + ly; out.z = o.z - lx * sh + ez * ch;
+    const r = rho * 0.7;                                             // the head leans a little less than the body
+    out.ux = Math.sin(r) * ch; out.uy = Math.cos(r); out.uz = -Math.sin(r) * sh;
+    out.h = o.h; out.tandem = !!e.p.tandem; out.mode = o.mode;
+    return out;
+  }
+
   return {
-    frame, check, pilots: P,
+    frame, check, pilots: P, eye,
+    // the replay looks through the helmet camera of this one (null: nobody)
+    ride(id) { riding = id ?? null; },
     get pending() { return queue.length; },
     setBudget(ms) { budget = ms; },
     // for tests: fly them all now

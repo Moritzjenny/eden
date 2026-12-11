@@ -447,7 +447,7 @@ function board(s) {
   if (s === undefined) { rideS = HELI.home; rideV = 0; } else { rideS = s; rideV = HELI.speed; }
   state = 'ride'; stateT = 0;
   resetPlayer();
-  stopReplay(); paused = false; REC.length = 0; EVENTS.length = 0;
+  stopReplay(); paused = false; REC.length = 0; EVENTS.length = 0; PG_PASS.clear();
   $('menu').classList.add('hidden'); $('end').classList.add('hidden');
   hud.style.display = 'block'; chuteBtn.style.display = 'none'; hint(''); rideUi(true);
   camState.init = s === undefined && !hover() ? camState.init : false; camState.h = undefined;
@@ -459,7 +459,7 @@ function jump() {
     rideUi(false);
   } else {
     resetPlayer();
-    stopReplay(); paused = false; REC.length = 0; EVENTS.length = 0;
+    stopReplay(); paused = false; REC.length = 0; EVENTS.length = 0; PG_PASS.clear();
     camState.init = false;
   }
   state = 'exit'; stateT = 0;
@@ -1004,7 +1004,7 @@ function step(dt) {
   // the viaduct, its arches, the train on it, the overhead line's masts
   if (W.rail) { const h = W.rail.check(prevX, prevY, prevZ, P.pos.x, P.pos.y, P.pos.z, state === 'fly', P.nearIds, bonus); if (h) hitLine = h; }
   // paragliders, gliders, the transmitter tower; the close passes worth points
-  if (W.air) { const h = W.air.check(prevX, prevY, prevZ, P.pos.x, P.pos.y, P.pos.z, state === 'fly', P.nearIds, bonus); if (h) hitLine = h; }
+  if (W.air) { const h = W.air.check(prevX, prevY, prevZ, P.pos.x, P.pos.y, P.pos.z, state === 'fly', P.nearIds, bonus, pgNear); if (h) hitLine = h; }
 
   // traffic
   if (agl < 30) {
@@ -1291,8 +1291,11 @@ function updateHud(dt) {
 // ---------------- replay montage ----------------
 // Every frame of the flight is recorded; afterwards the closest passes are shown as short
 // clips, each from a randomly chosen camera (chase, side, front, helmet, fixed, ground, far, orbit),
-// in real time or slow motion. A crash is always the last clip, in slow motion.
+// in real time or slow motion; a pass by a paraglider from his helmet camera. A crash is always the last clip, in slow motion.
 const REC = [], EVENTS = [];
+// the closest pass by each paraglider (id -> metres, flight time, tandem): the replay shows those from his helmet camera
+const PG_PASS = new Map();
+function pgNear(id, d, tandem) { const r = PG_PASS.get(id); if (!r || d < r.d) PG_PASS.set(id, { id, d, t: P.flightT, tandem }); }
 let paused = false;
 function recordSample(agl) {
   const c = state === 'canopy' ? P.canopyT : 0;
@@ -1315,15 +1318,23 @@ function sampleAt(t, out) {
 }
 // stationary cameras along the line, all of them track the pilot (pan + zoom)
 const CAM_MODES = ['side', 'ahead', 'below', 'high', 'tele', 'behind'];
-const MODE_NAMES = { side: 'Streckenrand', ahead: 'Frontal', below: 'Boden-Cam', high: 'Hang-Cam', tele: 'Tele', behind: 'Hinterher', water: 'Wasser-Cam' };
+const MODE_NAMES = { side: 'Streckenrand', ahead: 'Frontal', below: 'Boden-Cam', high: 'Hang-Cam', tele: 'Tele', behind: 'Hinterher', water: 'Wasser-Cam', pg: 'Helmkamera Gleitschirmpilot', pgT: 'Helmkamera Tandempilot' };
 // vertical extent of the scene around the pilot (metres): the lens zooms so the pilot stays readable
-const MODE_FRAME = { side: 70, ahead: 60, below: 0, high: 80, tele: 55, behind: 65, water: 11 };
+const MODE_FRAME = { side: 70, ahead: 60, below: 0, high: 80, tele: 55, behind: 65, water: 11, pg: 22 };
 function buildClips(crashed) {
   if (REC.length < 40) return [];
   let nFly = REC.length; while (nFly > 0 && REC[nFly - 1].c) nFly--;          // samples under the canopy follow the flight
   const t0 = REC[0].t + 6, tEnd = REC[REC.length - 1].t, tFly = REC[Math.max(0, nFly - 1)].t;
   // highlights: bonus moments first, then the lowest fast passes
   const cands = EVENTS.filter(e => e.t > t0).map(e => ({ t: e.t, w: 3 + e.pts / 100 + (e.wet ? 40 : 0), label: e.label, wet: e.wet, wetEnd: e.wetEnd }));
+  // past a paraglider: seen from his helmet (a bonus for it is his pass; a pass within 40 m counts without one)
+  const passes = [...PG_PASS.values()].filter(p => p.t > t0 && p.t < tFly - 1);
+  for (const c of cands) if (c.label.includes('🪂')) {
+    let best = null;
+    for (const p of passes) if (Math.abs(p.t - c.t) < 2.5 && (!best || p.d < best.d)) best = p;
+    if (best) { c.pg = best.id; c.pgT = best.tandem; c.t = best.t; best.used = true; }
+  }
+  for (const p of passes) if (!p.used && p.d < 40) cands.push({ t: p.t, w: 2 + (40 - p.d) / 8, label: `${p.tandem ? 'Am Tandem' : 'Am Gleitschirm'} vorbei · ${Math.round(p.d)} m`, pg: p.id, pgT: p.tandem });
   for (let i = 20; i < nFly - 20; i += 4) {
     const a = REC[i];
     if (a.t < t0 || a.agl > 20) continue;
@@ -1347,6 +1358,9 @@ function buildClips(crashed) {
   const clips = picked.map(c => c.wet
     // the foot in the water: a camera low over the surface right where it happens, and the moment itself in slow motion
     ? { key: c.wet + 0.25, start: Math.max(REC[0].t, c.wet - 2.6), end: Math.min(tFly, c.wetEnd + 2.2), label: c.label, speed: 1, slow: [c.wet - 0.2, Math.min(c.wetEnd, c.wet + 0.9) + 0.25], frame: 11, modes: ['water'] }
+    : c.pg !== undefined
+    // from the paraglider's helmet: the wingsuit coming, going by, going away
+    ? { key: c.t, start: Math.max(REC[0].t, c.t - 3.6), end: Math.min(tFly, c.t + 2.8), label: c.label, speed: 1, pg: c.pg, modes: [c.pgT ? 'pgT' : 'pg'] }
     : { key: c.t, start: Math.max(REC[0].t, c.t - 3.2), end: Math.min(tFly, c.t + 2.6), label: c.label, speed: 1 });
   // under the canopy: the opening, and the landing (or what came instead of it)
   if (tEnd - tFly > 3) clips.push({ key: tFly + 1.4, start: Math.max(REC[0].t, tFly - 2), end: Math.min(tEnd, tFly + 4.6), label: 'Schirmöffnung', speed: 1, frame: 34, modes: ['side', 'behind', 'high', 'tele'] });
@@ -1357,7 +1371,8 @@ function buildClips(crashed) {
   if (HELI && tEnd - REC[0].t > 9) clips.unshift({ key: REC[0].t + 1.5, start: REC[0].t, end: REC[0].t + 5, label: 'Absprung aus dem Heli', speed: 1 });   // the montage opens with letting go of the skid
   let prev = '';
   for (const c of clips) {
-    c.mode = pick((c.modes || CAM_MODES).filter(m => m !== prev)); prev = c.mode;
+    const ms = (c.modes || CAM_MODES).filter(m => m !== prev);
+    c.mode = pick(ms.length ? ms : c.modes); prev = c.mode;
     c.side = srand() < 0.5 ? -1 : 1; c.r = [srand(), srand(), srand()];
   }
   return clips;
@@ -1370,7 +1385,7 @@ function startReplay(crashed) {
   replay.active = true; replay.i = 0;
   beginClip();
 }
-function stopReplay() { replay.active = false; spray.clear(); replayLabel.style.display = 'none'; camera.up.set(0, 1, 0); trail.visible = false; }
+function stopReplay() { if (W.air && W.air.pg) W.air.pg.ride(null); replay.active = false; spray.clear(); replayLabel.style.display = 'none'; camera.up.set(0, 1, 0); trail.visible = false; }
 // smoke trail behind the pilot in replays (like the smoke wingsuit pilots wear for shows)
 const TRAIL_N = 70, TRAIL_AGE = 3.2;
 const trail = (() => {
@@ -1411,9 +1426,23 @@ function updateTrail(t, a) {
   trail.geometry.attributes.color.needsUpdate = true;
   trail.visible = true;
 }
+const _eye = {};
 function beginClip() {
   const c = replay.clips[replay.i];
   replay.t = c.start; c.done = false;
+  if (c.pg !== undefined) {
+    // the helmet camera of a paraglider: only if he is there (else an ordinary camera)
+    W.air.show(sampleAt(c.start, {}).ar);
+    if (W.air.pg.eye(c.pg, _eye)) {
+      replay.fixed.set(_eye.x, _eye.y, _eye.z);
+      replay.look = null; replay.snap = true; replay.slowOn = false; spray.clear();
+      replayLabel.innerHTML = `<b>▶ REPLAY</b> ${c.label} · ${MODE_NAMES[c.mode]}`;
+      replayLabel.style.display = 'block';
+      camState.init = false;
+      return;
+    }
+    c.pg = undefined; c.mode = pick(CAM_MODES);
+  }
   const k = sampleAt(c.key, {});
   const fx = Math.sin(k.h), fz = Math.cos(k.h), rx = -fz, rz = fx;
   // points along the clip the camera has to see
@@ -1514,12 +1543,16 @@ function replayUpdate(dt) {
   if (HELI) { const hv = hover(); if (hv) HELI.place(hv[0], hv[1], hv[2], hv[3]); else HELI.set(exitS + HELI.speed * replay.t); }          // the helicopter where it was at that moment
   replay.pos.set(a.x, a.y, a.z);
   // camera operator: fixed tripod, pans after the pilot with a little lag, zooms to keep him framed
+  const eye = c.pg !== undefined ? W.air.pg.eye(c.pg, _eye) : null;
+  if (W.air && W.air.pg) W.air.pg.ride(eye ? c.pg : null);
+  if (eye) replay.fixed.set(eye.x, eye.y, eye.z);          // he flies on: the camera with him
   camera.position.copy(replay.fixed);
   if (shake > 0) { camera.position.x += sr(-1, 1) * shake * 0.3; camera.position.y += sr(-1, 1) * shake * 0.3; shake = Math.max(0, shake - dt * 1.5); }
   // zoom so the pilot stays readable, pilot a little below the centre so the landscape shows
   const dist = camera.position.distanceTo(_rl.set(a.x, a.y, a.z));
-  const F = c.crash && replay.t > c.hit ? 20 : c.frame || MODE_FRAME[c.mode];          // the lens closes in on the tumble
-  const fovT = F ? clamp(2 * Math.atan(F / 2 / dist) * 180 / Math.PI, 18, 70) : 80;
+  const F = c.crash && replay.t > c.hit ? 20 : c.frame || MODE_FRAME[c.mode] || (c.pg !== undefined ? MODE_FRAME.pg : 0);          // the lens closes in on the tumble
+  // a helmet camera is wide: it only zooms a little while the wingsuit is far
+  const fovT = F ? clamp(2 * Math.atan(F / 2 / dist) * 180 / Math.PI, c.pg !== undefined ? 32 : 18, c.pg !== undefined ? 74 : 70) : 80;
   const fov = replay.snap ? fovT : lerp(camera.fov, fovT, 1 - Math.exp(-dt * 4));
   // the lower half of the screen holds the results / pause buttons: keep the pilot in the upper half
   const lift = -dist * Math.tan(fov * Math.PI / 360) * 0.32;
@@ -1528,6 +1561,7 @@ function replayUpdate(dt) {
   if (!replay.look) replay.look = _rl.clone();
   replay.look.lerp(_rl, 1 - Math.exp(-dt * Math.max(rate, 0.6) * 14));
   camera.up.set(0, 1, 0);
+  if (eye) camera.up.set(eye.ux, eye.uy, eye.uz);          // the pilot leans into his turn, the horizon tilts
   camera.lookAt(replay.look);
   camera.fov = fov; replay.snap = false;
   updateTrail(replay.t, a);
@@ -1569,7 +1603,7 @@ function frame(now) {
   if (!params.has('debug')) adaptQuality(dt);
 
   if (!window.__pause && !paused) step(dt);
-  if (replay.active) replayUpdate(dt);
+  if (replay.active) replayUpdate(DEBUG && window.__replayHold ? 0 : dt);
   else { updateFlierVisual(dt); updateCamera(dt); }
   if (state !== 'menu' && !paused) updateHud(dt);
   if (MODE === 'rings' && RINGS) RINGS.update(dt, time, camera);
@@ -1613,6 +1647,6 @@ function frame(now) {
 }
 requestAnimationFrame(frame);
 
-if (params.has('debug')) window.__game = { stepN: (n, dt) => { for (let i = 0; i < n; i++) { step(dt); if (window.__pause && !replay.active) { stepping = dt; updateFlierVisual(dt); stepping = 0; spray.update(dt, window.innerHeight * SCENE_DPR); } } }, spray, get clips() { return replay.clips; }, get replayT() { return replay.t; }, get replayRate() { return replay.rate; }, gotoClip: i => { replay.i = i; beginClip(); }, P, SW, W, START, get mode() { return MODE; }, startMode, get rings() { return RINGS; }, get rivals() { return RIVALS; }, get race() { return RS; }, get course() { return COURSE; }, renderer, setQuality, nextClip: () => { replay.i = (replay.i + 1) % replay.clips.length; beginClip(); for (let k = 0; k < 20; k++) replayUpdate(0.05); }, get clipCount() { return replay.clips.length; }, get state() { return state; }, groundH, TX, TZ, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
+if (params.has('debug')) window.__game = { stepN: (n, dt) => { for (let i = 0; i < n; i++) { step(dt); if (window.__pause && !replay.active) { stepping = dt; updateFlierVisual(dt); stepping = 0; spray.update(dt, window.innerHeight * SCENE_DPR); } } }, spray, get clips() { return replay.clips; }, get replayT() { return replay.t; }, get replayRate() { return replay.rate; }, gotoClip: i => { replay.i = i; beginClip(); }, seekReplay: t => { replay.t = t; replayUpdate(0); }, get pgPass() { return [...PG_PASS.values()]; }, P, SW, W, START, get mode() { return MODE; }, startMode, get rings() { return RINGS; }, get rivals() { return RIVALS; }, get race() { return RS; }, get course() { return COURSE; }, renderer, setQuality, nextClip: () => { replay.i = (replay.i + 1) % replay.clips.length; beginClip(); for (let k = 0; k < 20; k++) replayUpdate(0.05); }, get clipCount() { return replay.clips.length; }, get state() { return state; }, groundH, TX, TZ, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
 document.addEventListener('visibilitychange', () => { if (ac) document.hidden ? ac.suspend() : ac.resume(); });
 

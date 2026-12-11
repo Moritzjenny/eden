@@ -640,7 +640,7 @@ export function createNear(atlas) {
     lmat.opacity = clamp(34 / Math.max(1, o.dist || 30), 0.07, 1);
     lines.visible = pack < 0.9;
   }
-  return { group, setPilot, update, get who() { return who; } };
+  return { group, rig, setPilot, update, get who() { return who; } };
 }
 
 // ---------------------------------------------------------------- a person in a harness (pilot frame: hang point at o)
