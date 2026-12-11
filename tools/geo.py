@@ -77,6 +77,18 @@ MAPS = {
         # ground under its outline (world metres, from the solids of models.bin, 2 m around) is cut down to its terrace
         'carve': [([(14.3, -15.2), (17.1, -8.4), (-14.8, 19.8), (-20.6, 13.4), (-12.6, -0.6), (-1.0, -8.6), (3.0, -10.6)], 1469.0)],
     },
+    'zuerich': {
+        'core': (2675, 1239, 2691, 1255), 'origin': (47.37020, 8.54405),          # the Grossmünster
+        # the churches and towers of the old town, the station, the high-rises of Zürich-West, the Uetliberg, the lake front
+        # (the landing fields: the Blatterwiese at the Zürichhorn and the Sechseläutenplatz in front of the opera house)
+        'spots': [('grossmuenster', 2683492, 1247183), ('fraumuenster', 2683271, 1247130), ('stpeter', 2683245, 1247302), ('hb', 2683188, 1248049),
+                  ('primetower', 2681442, 1248931), ('utokulm', 2679541, 1244806), ('zuerichhorn', 2684117, 1245446), ('sechselaeuten', 2683654, 1246682),
+                  ('swissmill', 2682504, 1248949), ('eth', 2683756, 1247871), ('lindenhof', 2683259, 1247489), ('opernhaus', 2683702, 1246610),
+                  ('bellevue', 2683568, 1246840), ('letzigrund', 2680447, 1248540), ('hallenstadion', 2683981, 1251815), ('zoo', 2685760, 1248850),
+                  ('landiwiese', 2683021, 1245487)],
+        # every building of the city (sheet 1091 of the survey: from Höngg to Witikon, from Affoltern to Wollishofen), light (bake_city.py)
+        'city': {'tiles': ['1091-41', '1091-23', '1091-42', '1091-24', '1091-32', '1091-14', '1091-43', '1091-21', '1091-44', '1091-34', '1091-22', '1091-12']},
+    },
 }
 MAP = os.environ.get('MAP', 'jungfrau')
 CORE = MAPS[MAP]['core']

@@ -2,6 +2,7 @@ import * as THREE from './vendor/three.module.min.js';
 import { loadTerrain } from './terrain.js';
 import { buildForest } from './forest.js';
 import { loadBuildings } from './buildings.js';
+import { loadCity } from './city.js';
 import { createHeli } from './heli.js';
 import { loadLifts } from './lifts.js';
 import { createBalloon } from './balloon.js';
@@ -168,6 +169,33 @@ export const MAPS = {
       '🏠 Das Berggasthaus Äscher klebt unter der Felswand der Ebenalp: knapp daran vorbei gibt Punkte. Gleitschirme und Segelflieger sind in der Luft – Abstand halten!',
       '🪂 Landung auf der Wiese bei Wasserauen (Lichtsäule) – Achtung, das Seil der Ebenalpbahn'],
     ringsSub: ' Ringe · am Äscher vorbei',
+  },
+  zuerich: {
+    title: 'ZÜRICH · ÜBER DER STADT', short: 'Zürich', data: 'data/zuerich/', lz: [522, 1684], lzName: 'Blatterwiese am Zürichhorn', best: 'zuerich-plane',
+    lz2: { at: [159, 486], name: 'Sechseläutenplatz' },
+    // a jump plane (a high-wing turboprop of the Porter's kind, the skydivers' workhorse in Switzerland) on its jump run at 4000 m,
+    // 140 km/h: in from the lake over the Zürichhorn and the old town to the station, west to the high-rises of Zürich-West, round
+    // over the Uetliberg and back across the lake (left-hand turns). The door is on its right.
+    heli: {
+      plane: true, speed: 40, lead: 1400,
+      path: [[1700, 4000, 4300], [900, 4000, 2600], [350, 4000, 1100], [0, 4000, 0], [-450, 4000, -1050], [-1300, 4000, -1850], [-2500, 4000, -2050], [-3500, 4000, -1200],
+        [-4000, 4000, 400], [-3700, 4000, 2200], [-2600, 4000, 3400], [-1000, 4000, 4100], [500, 4000, 4700]],
+      peaks: [['Zürichhorn', 599, 1748, '🌳', 25], ['Grossmünster', 0, 0, '⛪', 22], ['Hauptbahnhof', -291, -871, '🚉', 20], ['Prime Tower', -2022, -1779, '🏢', 22], ['Uetliberg', -3975, 2325, '📡', 22]],
+      // (in the frame of the door: x to the left, y up, z ahead) menu: below and behind the right wing; ride: outside, behind the door
+      menuCam: [-20, -7, -26, 4, 1, 30], rideCam: [-6.5, 2.2, -10, -5, -16, 40],
+    },
+    treeLine: 2500, leafy: 0.75, houses: 'chalet',
+    // every building of the city as it is built (city.js, data/zuerich/c/): near with its walls and roofs, further as blocks
+    city: 1,
+    suit: { CD0: 0.10, k: 0.193, G0: -0.29 },
+    // close passes worth points: the Prime Tower (126 m), the Uetliberg's transmitter (187 m)
+    air: {
+      marks: [{ at: [-2019, 470, -1771], r: 55, pts: 700, label: 'AM PRIME TOWER VORBEI! 🏢' }, { at: [-4057, 960, 2095], r: 50, pts: 700, label: 'AM UETLIBERG-TURM VORBEI! 📡' }],
+    },
+    goLabel: 'Einsteigen', go: 'Absprung aus dem Flugzeug · 4000 m über Zürich',
+    info: ['✈️ Das Absetzflugzeug fliegt in 4000 m seine Runde: vom See über das Zürichhorn, Grossmünster und Hauptbahnhof zum Prime Tower und über den Uetliberg zurück. Spring ab, wo du willst',
+      '🏙️ Ganz Zürich steht, wie es gebaut ist (swissBUILDINGS3D): fliege tief durch die Strassen, der Limmat entlang, knapp an den Hochhäusern vorbei – Hauswände zählen wie Boden',
+      '🪂 Landung auf der Blatterwiese am Zürichhorn (Lichtsäule) – oder mitten in der Stadt auf dem Sechseläutenplatz'],
   },
 };
 export const MAP_ID = (() => {
@@ -378,7 +406,7 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
   W.forest = forest;
 
   // ---------------- houses ----------------
-  const houses = await loadBuildings(W, T, MAP.data, MAP);
+  const houses = MAP.city ? await loadCity(W, T, MAP.data, MAP) : await loadBuildings(W, T, MAP.data, MAP);
   if (houses) { W.boxesNear = houses.boxesNear; W.buildHouses = houses.buildNow; }
 
   // ---------------- cable cars and the rack railway ----------------
@@ -390,7 +418,7 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
 
   // per quality: tile error, finest zoom, tree range, radius of the mid-detail trees, radius of the card trees, extra coarseness far away
   const Q = [[0.4, 18, 1400, 200, 150, 0.9], [0.47, 18, 1150, 170, 120, 1.1], [0.56, 17, 950, 140, 90, 1.3], [0.7, 17, 750, 110, 0, 1.6]];
-  W.setQuality = l => { const q = Q[l]; T.setDetail(q[0], q[1], q[5]); forest.setRange(q[2], q[3], q[4]); if (houses) houses.setRange(l < 2 ? 2600 : 1900); };
+  W.setQuality = l => { const q = Q[l]; T.setDetail(q[0], q[1], q[5]); forest.setRange(q[2], q[3], q[4]); if (houses) MAP.city ? houses.setRange([2400, 2100, 1800, 1500][l], [700, 600, 500, 400][l]) : houses.setRange(l < 2 ? 2600 : 1900); };
   W.setQuality(0);
 
   // tiles still on their way (the menu shows the valley sharpening)

@@ -290,7 +290,9 @@ function initAudio() {
       const src = ac.createBufferSource(); src.buffer = noiseBuf; src.loop = true;
       const lp = ac.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 260;
       const chop = ac.createGain(); chop.gain.value = 0.55;
-      const lfo = ac.createOscillator(); lfo.type = 'sawtooth'; lfo.frequency.value = 19.5;
+      // (a plane: the propeller's three blades buzz at some 110 Hz, the turbine whines higher)
+      if (HELI.plane) lp.frequency.value = 520;
+      const lfo = ac.createOscillator(); lfo.type = 'sawtooth'; lfo.frequency.value = HELI.plane ? 108 : 19.5;
       const depth = ac.createGain(); depth.gain.value = 0.45;
       lfo.connect(depth); depth.connect(chop.gain);
       src.connect(lp); lp.connect(chop); chop.connect(rotorGain); src.start(); lfo.start();
@@ -444,7 +446,7 @@ const rideUi = on => { jumpBtn.style.display = on ? 'block' : 'none'; skipBtn.st
 function board(s) {
   initAudio();
   if (hover()) s = undefined;
-  if (s === undefined) { rideS = HELI.home; rideV = 0; } else { rideS = s; rideV = HELI.speed; }
+  if (s === undefined) { rideS = HELI.home; rideV = HELI.plane ? HELI.speed : 0; } else { rideS = s; rideV = HELI.speed; }
   state = 'ride'; stateT = 0;
   resetPlayer();
   stopReplay(); paused = false; REC.length = 0; EVENTS.length = 0; PG_PASS.clear();
@@ -846,7 +848,9 @@ function step(dt) {
 
   if (HELI && !replay.active) {
     // the helicopter flies its round whatever the pilot does; in the menu it waits in a hover
-    if (state === 'menu' || hover()) { rideS = HELI.home; rideV = 0; }
+    // (a plane cannot wait in the air: it flies its round in the menu too)
+    if (hover() || (state === 'menu' && !HELI.plane)) { rideS = HELI.home; rideV = 0; }
+    else if (state === 'menu') { rideV = HELI.speed; rideS += rideV * dt; }
     else { rideV = Math.min(HELI.speed, rideV + HELI.speed * dt / 2.5); rideS += rideV * dt; }
     heliPose(state === 'menu' ? 0 : (1 - rideV / HELI.speed) * 0.3);
     if (state === 'menu' || state === 'ride' || state === 'exit') { P.pos.set(START.x, START.y, START.z); P.h = START.h; P.V = rideV; }
@@ -1318,7 +1322,7 @@ function sampleAt(t, out) {
 }
 // stationary cameras along the line, all of them track the pilot (pan + zoom)
 const CAM_MODES = ['side', 'ahead', 'below', 'high', 'tele', 'behind'];
-const MODE_NAMES = { side: 'Streckenrand', ahead: 'Frontal', below: 'Boden-Cam', high: 'Hang-Cam', tele: 'Tele', behind: 'Hinterher', water: 'Wasser-Cam', pg: 'Helmkamera Gleitschirmpilot', pgT: 'Helmkamera Tandempilot' };
+const MODE_NAMES = { side: 'Streckenrand', ahead: 'Frontal', below: 'Boden-Cam', high: HELI && HELI.plane ? 'Begleit-Cam' : 'Hang-Cam', tele: 'Tele', behind: 'Hinterher', water: 'Wasser-Cam', pg: 'Helmkamera Gleitschirmpilot', pgT: 'Helmkamera Tandempilot' };
 // vertical extent of the scene around the pilot (metres): the lens zooms so the pilot stays readable
 const MODE_FRAME = { side: 70, ahead: 60, below: 0, high: 80, tele: 55, behind: 65, water: 11, pg: 22 };
 function buildClips(crashed) {
@@ -1368,7 +1372,7 @@ function buildClips(crashed) {
   if (!crashed && tEnd - tFly > 9) clips.push({ key: tEnd - 0.6, start: tEnd - 5, end: tEnd, label: 'Landung', speed: 1, frame: 30, modes: ['side', 'ahead', 'below', 'tele'] });
   const tumble = RAG_REC.length ? RAG_REC[RAG_REC.length - 1].t : 0;
   if (crashed) clips.push({ key: tEnd, start: Math.max(REC[0].t, tEnd - 4), end: tEnd + tumble, hit: tEnd, label: 'CRASH: ' + P.cause, speed: 1, crash: true, frame: tEnd - tFly > 1 ? 40 : 0, modes: ['side', 'high', 'tele', 'behind'] });
-  if (HELI && tEnd - REC[0].t > 9) clips.unshift({ key: REC[0].t + 1.5, start: REC[0].t, end: REC[0].t + 5, label: 'Absprung aus dem Heli', speed: 1 });   // the montage opens with letting go of the skid
+  if (HELI && tEnd - REC[0].t > 9) clips.unshift({ key: REC[0].t + 1.5, start: REC[0].t, end: REC[0].t + 5, label: HELI.plane ? 'Absprung aus dem Flugzeug' : 'Absprung aus dem Heli', speed: 1 });   // the montage opens with letting go of the skid
   let prev = '';
   for (const c of clips) {
     const ms = (c.modes || CAM_MODES).filter(m => m !== prev);
