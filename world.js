@@ -173,14 +173,21 @@ export const MAPS = {
   zuerich: {
     title: 'ZÜRICH · ÜBER DER STADT', short: 'Zürich', data: 'data/zuerich/', lz: [522, 1684], lzName: 'Blatterwiese am Zürichhorn', best: 'zuerich-plane',
     lz2: { at: [159, 486], name: 'Sechseläutenplatz' },
-    // a jump plane (a high-wing turboprop of the Porter's kind, the skydivers' workhorse in Switzerland) on its jump run at 4000 m,
-    // 140 km/h: in from the lake over the Zürichhorn and the old town to the station, west to the high-rises of Zürich-West, round
-    // over the Uetliberg and back across the lake (left-hand turns). The door is on its right.
+    // a jump plane (a high-wing turboprop of the Porter's kind, the skydivers' workhorse in Switzerland), 140 km/h, climbing as
+    // jump planes do: a run at 2000 m, one at 3000 m, one at 4000 m, then down again. Each run: in from the lake over the
+    // Zürichhorn and the old town to the station, west to the high-rises of Zürich-West, round over the Uetliberg; the climb
+    // (some 5 m/s, a Porter's) on the way back across the lake (left-hand turns). The door is on its right.
     heli: {
       plane: true, speed: 40, lead: 1400,
-      path: [[1700, 4000, 4300], [900, 4000, 2600], [350, 4000, 1100], [0, 4000, 0], [-450, 4000, -1050], [-1300, 4000, -1850], [-2500, 4000, -2050], [-3500, 4000, -1200],
-        [-4000, 4000, 400], [-3700, 4000, 2200], [-2600, 4000, 3400], [-1000, 4000, 4100], [500, 4000, 4700]],
-      peaks: [['Zürichhorn', 599, 1748, '🌳', 25], ['Grossmünster', 0, 0, '⛪', 22], ['Hauptbahnhof', -291, -871, '🚉', 20], ['Prime Tower', -2022, -1779, '🏢', 22], ['Uetliberg', -3975, 2325, '📡', 22]],
+      path: (() => {
+        const run = [[900, 2600], [350, 1100], [0, 0], [-450, -1050], [-1300, -1850], [-2500, -2050], [-3500, -1200], [-4000, 400], [-3700, 2200]];
+        const back = [[-2600, 3400, 0.2], [-1000, 4100, 0.5], [500, 4700, 0.8], [1700, 4300, 0.97]], lv = [2000, 3000, 4000], p = [];
+        lv.forEach((y, i) => { const y1 = lv[(i + 1) % 3]; for (const [x, z] of run) p.push([x, y, z]); for (const [x, z, f] of back) p.push([x, y + (y1 - y) * f, z]); });
+        return p;
+      })(),
+      // (the first: where the plane is when one boards, a little before the Zürichhorn at 4000 m)
+      peaks: [4000, 2000, 3000].flatMap(y => [['Zürichhorn', 599, 1748, '🌳', 25, y], ['Grossmünster', 0, 0, '⛪', 22, y], ['Hauptbahnhof', -291, -871, '🚉', 20, y],
+        ['Prime Tower', -2022, -1779, '🏢', 22, y], ['Uetliberg', -3975, 2325, '📡', 22, y]]),
       // (in the frame of the door: x to the left, y up, z ahead) menu: below and behind the right wing; ride: outside, behind the door
       menuCam: [-20, -7, -26, 4, 1, 30], rideCam: [-6.5, 2.2, -10, -5, -16, 40],
     },
@@ -192,8 +199,8 @@ export const MAPS = {
     air: {
       marks: [{ at: [-2019, 470, -1771], r: 55, pts: 700, label: 'AM PRIME TOWER VORBEI! 🏢' }, { at: [-4057, 960, 2095], r: 50, pts: 700, label: 'AM UETLIBERG-TURM VORBEI! 📡' }],
     },
-    goLabel: 'Einsteigen', go: 'Absprung aus dem Flugzeug · 4000 m über Zürich',
-    info: ['✈️ Das Absetzflugzeug fliegt in 4000 m seine Runde: vom See über das Zürichhorn, Grossmünster und Hauptbahnhof zum Prime Tower und über den Uetliberg zurück. Spring ab, wo du willst',
+    goLabel: 'Einsteigen', go: 'Absprung aus dem Flugzeug · 2000 bis 4000 m über Zürich',
+    info: ['✈️ Das Absetzflugzeug steigt Runde um Runde auf 2000, 3000 und 4000 m: vom See über Zürichhorn, Grossmünster und Hauptbahnhof zum Prime Tower und über den Uetliberg, über dem See steigt es weiter. Du steigst in 4000 m zu, ⏭ bringt dich zur nächsten Stelle, auch in die tieferen Runden. Spring ab, wo du willst',
       '🏙️ Ganz Zürich steht, wie es gebaut ist (swissBUILDINGS3D): fliege tief durch die Strassen, der Limmat entlang, knapp an den Hochhäusern vorbei – Hauswände zählen wie Boden',
       '🪂 Landung auf der Blatterwiese am Zürichhorn (Lichtsäule) – oder mitten in der Stadt auf dem Sechseläutenplatz'],
   },

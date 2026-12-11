@@ -2,7 +2,7 @@ import * as THREE from './vendor/three.module.min.js';
 
 // ============================================================
 //  A helicopter flying its round over the summits: the exit of a map without a wall to jump off.
-//  cfg: { speed, path: [[x, altitude, z], …] (closed), peaks: [[name, x, z, sign, seconds], …] (the round starts before the first), lead }
+//  cfg: { speed, path: [[x, altitude, z], …] (closed), peaks: [[name, x, z, sign, seconds, altitude?], …] (the round starts before the first), lead }
 // ============================================================
 
 const G = 9.81, STEP = 8;                       // the round is tabulated every 8 m
@@ -51,9 +51,11 @@ export function createHeli(scene, cfg) {
     for (let i = 0; i < n; i++) raw[i] = -Math.atan(cfg.speed * cfg.speed * wrap(HD[(i + 1) % n] - HD[(i - 1 + n) % n]) / (2 * ds) / G);
     for (let i = 0; i < n; i++) { let s = 0; for (let k = -12; k <= 12; k++) s += raw[(i + k + n) % n]; BK[i] = Math.max(-0.8, Math.min(0.8, s / 25)); }
   }
-  const sOf = (x, z) => { let best = 0, bd = 1e18; for (let i = 0; i < n; i++) { const d = (X[i] - x) ** 2 + (Z[i] - z) ** 2; if (d < bd) { bd = d; best = i; } } return best * ds; };
-  const first = sOf(cfg.peaks[0][1], cfg.peaks[0][2]);
-  const peaks = cfg.peaks.map(([name, x, z, icon, sec]) => ({ name, icon: icon || '▲', s: sOf(x, z), lead: (sec || 5) * cfg.speed })).sort((a, b) => a.s - b.s);
+  // (a round that passes the same place at several heights, as a climbing jump plane does: the place is found at its height)
+  const sOf = (x, z, y) => { let best = 0, bd = 1e18; for (let i = 0; i < n; i++) { const d = (X[i] - x) ** 2 + (Z[i] - z) ** 2 + (y === undefined ? 0 : 4 * (Y[i] - y) ** 2); if (d < bd) { bd = d; best = i; } } return best * ds; };
+  const first = sOf(cfg.peaks[0][1], cfg.peaks[0][2], cfg.peaks[0][5]);
+  const fmt = v => String(Math.round(v)).replace(/\B(?=(\d{3})+(?!\d))/g, "'");
+  const peaks = cfg.peaks.map(([name, x, z, icon, sec, y]) => ({ name: y === undefined ? name : `${name} · ${fmt(y)} m`, icon: icon || '▲', s: sOf(x, z, y), lead: (sec || 5) * cfg.speed })).sort((a, b) => a.s - b.s);
 
   const M = cfg.plane ? planeModel() : heliModel(), g = M.g;
   scene.add(g);
