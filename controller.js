@@ -8,10 +8,10 @@ function stick(axis) {
   return Math.sign(axis) * t * (.55 + .45 * t);
 }
 export function controller() {
-  const input = { roll: 0, pitch: 0, fine: false, brake: 0, orbitX: 0, orbitY: 0, zoom: 0, press: 0, move: 0 };
+  const input = { roll: 0, pitch: 0, fine: false, brake: 0, lookX: 0, lookY: 0, orbitX: 0, orbitY: 0, zoom: 0, press: 0, move: 0 };
   let index = -1, held = 0, direction = 0, repeat = 0, blocked = false, unavailable = false;
   function clear() {
-    input.roll = input.pitch = input.brake = input.orbitX = input.orbitY = input.zoom = input.press = input.move = 0;
+    input.roll = input.pitch = input.brake = input.lookX = input.lookY = input.orbitX = input.orbitY = input.zoom = input.press = input.move = 0;
     input.fine = false;
     held = direction = 0;
   }
@@ -32,6 +32,8 @@ export function controller() {
     input.pitch = y;
     // Common travel brakes the wing, the difference steers it.
     input.brake = Math.max(0, (Math.min(lt, rt) - .06) / .94);
+    // Live view uses the right stick exclusively. Photo mode can use either.
+    input.lookX = rx; input.lookY = ry;
     input.orbitX = rx || x; input.orbitY = ry || y;
     input.zoom = turn;
     const nav = (down >> 12) & 15;

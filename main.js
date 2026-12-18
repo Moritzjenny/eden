@@ -1423,7 +1423,7 @@ function updateFlierVisual(dt, pose = P) {
 }
 
 // ---------------- camera ----------------
-const camState = { pos: new THREE.Vector3(), look: new THREE.Vector3(), init: false, fov: 75, roll: 0 };
+const camState = { pan: 0, tilt: 0, pos: new THREE.Vector3(), look: new THREE.Vector3(), init: false, fov: 75, roll: 0 };
 const _v = new THREE.Vector3(), _w = new THREE.Vector3();
 let camOverride = null;
 // Exponential damping for a moving target, integrated over the frame.
@@ -1438,6 +1438,34 @@ function followCamera(value, target, last, rate, dt) {
   last.copy(target);
 }
 const lastWant = new THREE.Vector3(), lastLook = new THREE.Vector3();
+// Rotate the finished chase shot around its subject. Keep camState intact so
+// the return to centre follows the usual camera even while banking or diving.
+const focus = new THREE.Vector3(), aim = new THREE.Vector3(), right = new THREE.Vector3();
+const upAxis = new THREE.Vector3(0, 1, 0);
+function lookAround(dt, pose) {
+  const riding = HELI && (state === 'ride' || state === 'exit');
+  const active = riding || state === 'fly' || state === 'canopy' || state === 'slide';
+  const x = active ? pad.input.lookX : 0, y = active ? pad.input.lookY : 0;
+  const blend = -Math.expm1(-dt * (x || y ? 12 : 8));
+  camState.pan = lerp(camState.pan, x, blend);
+  camState.tilt = lerp(camState.tilt, y, blend);
+  const amount = Math.hypot(camState.pan, camState.tilt);
+  aim.copy(camState.look);
+  if (amount < .0001) return;
+  focus.copy(riding ? HELI.group.position : pose.pos);
+  if (riding && HELI.kind === 'balloon') focus.y += 6;
+  if (state === 'canopy') focus.y += 4 * smooth(0, OPEN_T, pose.canopyT);
+  const offset = camera.position.sub(focus);
+  const yaw = -camState.pan * Math.PI;
+  offset.applyAxisAngle(upAxis, yaw);
+  const angle = Math.atan2(offset.y, Math.hypot(offset.x, offset.z));
+  const pitch = clamp(camState.tilt * 1.08, Math.min(0, -1.36 - angle), Math.max(0, 1.36 - angle));
+  right.set(-offset.z, 0, offset.x).normalize();
+  offset.applyAxisAngle(right, pitch).add(focus);
+  aim.sub(focus).applyAxisAngle(upAxis, yaw).applyAxisAngle(right, pitch).add(focus);
+  aim.lerp(focus, smooth(0, .65, amount));
+  camera.position.y = Math.max(camera.position.y, groundOrWater(camera.position.x, camera.position.z) + 1.5);
+}
 function updateCamera(dt, pose = P) {
   if (camOverride) { camera.position.set(...camOverride[0]); camera.lookAt(...camOverride[1]); camera.fov = 60; camera.updateProjectionMatrix(); camera.userData.sky.position.copy(camera.position); return; }
   let want, look, k = 5, kl = 0;
@@ -1492,13 +1520,14 @@ function updateCamera(dt, pose = P) {
     look = _w.set(pose.pos.x, pose.pos.y + 1.5, pose.pos.z);
     k = 2;
   }
-  if (!camState.init) { camState.pos.copy(want); camState.look.copy(look); }
+  if (!camState.init) { camState.pan = camState.tilt = 0; camState.pos.copy(want); camState.look.copy(look); }
   followCamera(camState.pos, want, lastWant, k, dt);
   followCamera(camState.look, look, lastLook, kl || k * 1.5, dt);
   camState.init = true; camState.mode = state;
   const gmin = groundOrWater(camState.pos.x, camState.pos.z) + 1.5;
   if (camState.pos.y < gmin) camState.pos.y = gmin;
   camera.position.copy(camState.pos);
+  lookAround(dt, pose);
   // keep the flier in sight: if terrain sits between camera and flier, lift the camera
   if (state === 'fly' || state === 'canopy' || state === 'slide') {
     let need = 0;
@@ -1515,7 +1544,7 @@ function updateCamera(dt, pose = P) {
     camera.position.x += sr(-1, 1) * shake * 0.5; camera.position.y += sr(-1, 1) * shake * 0.5;
     shake = Math.max(0, shake - dt * 1.5);
   }
-  camera.lookAt(camState.look);
+  camera.lookAt(aim);
   camState.roll = lerp(camState.roll, state === 'fly' ? pose.bank * (closeCam ? 0.48 : 0.22) : 0, Math.min(1, dt * 4));
   camera.rotateZ(-camState.roll);
   const base = camera.userData.base;
@@ -2084,7 +2113,7 @@ function updateController(now, dt) {
   const a = pad.input, pressed = i => !!(a.press & (1 << i));
   const nav = a.move;
   const changed = a.press || nav;
-  if (changed || a.roll || a.pitch) usingPad = true;
+  if (changed || a.roll || a.pitch || a.lookX || a.lookY) usingPad = true;
   if (!usingPad) return;
   const screen = photo.active ? 'photo' : $('guide').open ? 'guide' :
     !$('feats').classList.contains('hidden') ? 'feats' : paused ? 'pause' : P.ended ? 'end' : state;
