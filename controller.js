@@ -8,11 +8,11 @@ function stick(axis) {
   return Math.sign(axis) * t * (.55 + .45 * t);
 }
 export function controller() {
-  const input = { roll: 0, pitch: 0, fine: false, brake: 0, lookX: 0, lookY: 0, orbitX: 0, orbitY: 0, zoom: 0, press: 0, move: 0 };
+  const input = { roll: 0, pitch: 0, fine: false, rear: false, brake: 0, lookX: 0, lookY: 0, orbitX: 0, orbitY: 0, zoom: 0, press: 0, move: 0 };
   let index = -1, held = 0, direction = 0, repeat = 0, blocked = false, unavailable = false;
   function clear() {
     input.roll = input.pitch = input.brake = input.lookX = input.lookY = input.orbitX = input.orbitY = input.zoom = input.press = input.move = 0;
-    input.fine = false;
+    input.fine = input.rear = false;
     held = direction = 0;
   }
   function read(pad) {
@@ -27,6 +27,7 @@ export function controller() {
     input.press = blocked ? 0 : down & ~held;
     held = down;
     input.fine = !!(down & (1 << 4));
+    input.rear = !!(down & (1 << 11)); // R3, held independently of stick deflection
     const turn = rt - lt;
     input.roll = clamp(x + (Math.abs(turn) > .06 ? turn : 0));
     input.pitch = y;

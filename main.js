@@ -1423,7 +1423,7 @@ function updateFlierVisual(dt, pose = P) {
 }
 
 // ---------------- camera ----------------
-const camState = { pan: 0, tilt: 0, pos: new THREE.Vector3(), look: new THREE.Vector3(), init: false, fov: 75, roll: 0 };
+const camState = { pan: 0, tilt: 0, rear: false, pos: new THREE.Vector3(), look: new THREE.Vector3(), init: false, fov: 75, roll: 0 };
 const _v = new THREE.Vector3(), _w = new THREE.Vector3();
 let camOverride = null;
 // Exponential damping for a moving target, integrated over the frame.
@@ -1446,10 +1446,18 @@ function lookAround(dt, pose) {
   const riding = HELI && (state === 'ride' || state === 'exit');
   const active = riding || state === 'fly' || state === 'canopy' || state === 'slide';
   const x = active ? pad.input.lookX : 0, y = active ? pad.input.lookY : 0;
-  const blend = -Math.expm1(-dt * (x || y ? 12 : 8));
-  camState.pan = lerp(camState.pan, x, blend);
+  // Pan in quarter turns. Both hemispheres share the same side views.
+  // Unwrap only on mode changes so sweeping through the rear never crosses the nose.
+  const rear = !!(active && pad.input.rear);
+  const target = rear ? 2 - x : x;
+  if (rear !== camState.rear) {
+    camState.pan += 4 * Math.round((target - camState.pan) / 4);
+    camState.rear = rear;
+  }
+  const blend = -Math.expm1(-dt * (rear || x || y ? 12 : 8));
+  camState.pan = lerp(camState.pan, target, blend);
   camState.tilt = lerp(camState.tilt, y, blend);
-  const amount = Math.hypot(camState.pan, camState.tilt);
+  const amount = Math.hypot(camState.pan - 4 * Math.round(camState.pan / 4), camState.tilt);
   aim.copy(camState.look);
   if (amount < .0001) return;
   focus.copy(riding ? HELI.group.position : pose.pos);
@@ -1520,7 +1528,7 @@ function updateCamera(dt, pose = P) {
     look = _w.set(pose.pos.x, pose.pos.y + 1.5, pose.pos.z);
     k = 2;
   }
-  if (!camState.init) { camState.pan = camState.tilt = 0; camState.pos.copy(want); camState.look.copy(look); }
+  if (!camState.init) { camState.pan = camState.tilt = 0; camState.rear = false; camState.pos.copy(want); camState.look.copy(look); }
   followCamera(camState.pos, want, lastWant, k, dt);
   followCamera(camState.look, look, lastLook, kl || k * 1.5, dt);
   camState.init = true; camState.mode = state;
@@ -2113,7 +2121,7 @@ function updateController(now, dt) {
   const a = pad.input, pressed = i => !!(a.press & (1 << i));
   const nav = a.move;
   const changed = a.press || nav;
-  if (changed || a.roll || a.pitch || a.lookX || a.lookY) usingPad = true;
+  if (changed || a.roll || a.pitch || a.lookX || a.lookY || a.rear) usingPad = true;
   if (!usingPad) return;
   const screen = photo.active ? 'photo' : $('guide').open ? 'guide' :
     !$('feats').classList.contains('hidden') ? 'feats' : paused ? 'pause' : P.ended ? 'end' : state;
