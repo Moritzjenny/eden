@@ -71,7 +71,9 @@ function listHtml() {
 }
 export function initFeatsUi() {
   const btn = $('featsBtn'), panel = $('feats');
-  const refresh = () => { btn.textContent = chipText(); };
+  const refresh = () => { const title = chipText().replace('🏅 ', '');
+    $('featText').textContent = 'Erfolge  ' + title.split(' · ').pop();
+    btn.title = title; btn.setAttribute('aria-label', title); };
   btn.addEventListener('click', () => { $('featsRank').innerHTML = rankHtml(); $('featsList').innerHTML = listHtml(); $('featsList').scrollTop = 0; panel.classList.remove('hidden'); });
   $('featsClose').addEventListener('click', () => { panel.classList.add('hidden'); refresh(); });
   refresh();

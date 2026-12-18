@@ -1,3 +1,4 @@
+import { lighting, locationLabel, panorama, vortices, valleyMist, pressureSound } from './alpine.js';
 import * as THREE from './vendor/three.module.min.js';
 import { createPost } from './post.js';
 import { createFlier, STAND_Y, SHOULDER_Y } from './flier.js';
@@ -55,7 +56,8 @@ function resize() {
 window.addEventListener('resize', resize);
 resize();
 
-scene.add(new THREE.HemisphereLight('#b3d0f5', '#6b6f52', 1.15));
+const hemi = new THREE.HemisphereLight('#b3d0f5', '#6b6f52', 1.15);
+scene.add(hemi);
 const sun = new THREE.DirectionalLight('#fff0d6', 3.4);
 sun.castShadow = true;
 sun.shadow.mapSize.set(2048, 2048);
@@ -82,18 +84,25 @@ const SUN_OFF = new THREE.Vector3(170, 340, 230);      // the aerial photos were
       void main() {
         vec3 d = normalize(vDir);
         float t = clamp(d.y, 0.0, 1.0);
+        float low = 1.0 - smoothstep(0.14, 0.65, uSun.y);
         vec3 col = mix(uHor, uTop, pow(t, 0.45));
+        vec3 dusk = mix(uHor, uTop, smoothstep(-0.015, 0.53, t));
+        col = mix(col, dusk, low);
         float sd = max(dot(d, uSun), 0.0);
         col += uSunCol * (pow(sd, 8.0) * 0.35 + pow(sd, 64.0) * 0.6);
-        col += uSunCol * smoothstep(0.9993, 0.9997, sd) * 18.0;
+        col += uSunCol * low * (pow(sd, 24.) * 0.48 + pow(sd, 360.) * 2.6);
+        col += uSunCol * smoothstep(0.99960, 0.99969, sd) * 12.0;
         if (d.y > 0.0) {
           vec2 cp = d.xz / (d.y + 0.08) * 1.6 + vec2(uTime * 0.004, uTime * 0.002);
           float c = fbm(cp);
           float cov = smoothstep(0.48, 0.78, c) * smoothstep(0.0, 0.12, d.y);
           float shade = 0.82 + 0.3 * fbm(cp * 2.0 + 3.0) + pow(sd, 6.0) * 0.4;
-          col = mix(col, vec3(1.0, 0.99, 0.97) * shade * 1.15, cov * 0.9);
+          vec3 cloud = mix(vec3(1.0, 0.99, 0.97), mix(uTop * 0.84, uSunCol * 1.35, smoothstep(0.04, 0.65, 0.82-c+0.3*pow(sd,12.0))), low);
+          col = mix(col, cloud * shade * 1.15, cov * (0.9 - 0.8*pow(sd, 450.0)));
+          float cirrus = smoothstep(0.5,0.75,fbm(cp * vec2(1.25,4.5) + 1.7));
+          col += uSunCol * cirrus * smoothstep(0.,0.2,t) * 0.22;
         }
-        col = mix(col, uHor * 0.92, smoothstep(0.08, -0.05, d.y));
+        col = mix(col, uHor * 0.92, 1.0 - smoothstep(-0.05, 0.08, d.y));
         gl_FragColor = vec4(col, 1.0);
       }`,
   }));
@@ -142,14 +151,40 @@ function groundShadow() {
 const loadEl = $('load');
 // the map: its suit, its texts, and the switch to the other ones (a reload: one map lives in memory at a time)
 Object.assign(AERO, MAP.suit || {});
-$('mapTitle').textContent = MAP.title;
+$('mapTitle').textContent = MAP.short;
+$('area').textContent = locationLabel(MAP_ID);
+$('mapBrief').textContent = MAP.title;
+$('launch').textContent = MAP.heli?.balloon ? 'Ballon' : MAP.heli?.plane ? 'Flugzeug' : MAP.heli ? 'Helikopter' : 'Felsstart';
+$('count').textContent = String(Object.keys(MAPS).indexOf(MAP_ID) + 1).padStart(2, '0') + ' / 08';
+$('brief').onclick = () => $('guide').showModal();
+$('closeBrief').onclick = () => $('guide').close();
+if (MAP.city) $('otherModes').hidden = true;
+const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+let muted = false, closeCam = false;
+try {
+  muted = localStorage.getItem('eden-muted') === 'true';
+  closeCam = localStorage.getItem('eden-close') === 'true';
+} catch {}
+function preferences() {
+  $('audio').setAttribute('aria-pressed', String(muted));
+  $('audio').title = muted ? 'Ton einschalten' : 'Ton ausschalten';
+  $('view').setAttribute('aria-pressed', String(closeCam));
+  if (ac) master.gain.setTargetAtTime(muted ? 0 : 0.7, ac.currentTime, 0.04);
+  try {
+    localStorage.setItem('eden-muted', muted);
+    localStorage.setItem('eden-close', closeCam);
+  } catch {}
+}
 $('mapInfo').innerHTML = MAP.info.join('<br>');
 $('goLabel').textContent = MAP.goLabel || 'Abspringen';
 $('goSub').textContent = MAP.go;
 if (MAP.credit) { $('mapCredit').textContent = ' · ' + MAP.credit; $('credit').textContent = '© swisstopo · Italien: AWS Terrain Tiles'; }
 for (const id in MAPS) {
   const b = document.createElement('button');
-  b.className = 'chip' + (id === MAP_ID ? ' on' : ''); b.textContent = MAPS[id].short;
+  b.className = 'place';
+  b.setAttribute('aria-pressed', String(id === MAP_ID));
+  b.innerHTML = '<img alt="" src="views/' + id + '.webp"><strong>' + MAPS[id].short + '</strong>';
+  if (id === MAP_ID) $('menu').style.setProperty('--cover', 'url(views/' + id + '.webp)');
   b.addEventListener('click', () => {
     if (id === MAP_ID) return;
     try { localStorage.setItem('wingsuit-map', id); } catch (e) {}
@@ -158,7 +193,15 @@ for (const id in MAPS) {
   });
   $('maps').appendChild(b);
 }
-const W = await buildWorld({ scene, renderer, sunDir: SUN_OFF.clone().normalize(), fog: FOG, onProgress: p => { loadEl.textContent = `Lade Karte … ${Math.round(p * 100)} %`; } });
+$('maps').querySelector('[aria-pressed=true]').scrollIntoView({inline:'center', block:'nearest'});
+const W = await buildWorld({ scene, renderer, sunDir: SUN_OFF.clone().normalize(), fog: FOG, onProgress: p => { loadEl.textContent = `Lade Karte … ${Math.round(p * 100)} %`; } }).catch(error => {
+  loadEl.innerHTML = 'Karte nicht geladen. <a href="">Erneut versuchen</a>';
+  throw error;
+});
+lighting(MAP_ID, scene, camera, sun, hemi, SUN_OFF, _sd, W);
+$('alt').textContent = Math.round(W.START.y).toLocaleString('de-CH') + " m ü. M.";
+const photo = { active: false };
+const mist = valleyMist(scene, camera, W, MAP_ID);
 loadEl.style.display = 'none'; $('go').disabled = false;
 const { groundH, groundOrWater, isWater, inSea, slopeAt, forNearObs, gates, wires, fences, traffic, falls, TX, TZ, START } = W;
 // blood and the insides, flung about at the impact (guts.js)
@@ -181,10 +224,11 @@ function setQuality(l) {
   qLevel = l; const q = QUALITY[l];
   SCENE_DPR = q.dpr; post.setSize(window.innerWidth, window.innerHeight, SCENE_DPR);
   W.setQuality(l);
+  mist.visible = l < 3;
   if (sun.shadow.mapSize.x !== q.shadow) { sun.shadow.mapSize.set(q.shadow, q.shadow); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
 }
 function adaptQuality(dt) {
-  if (state !== 'fly' || paused || replay.active) { qT = 0; qFrames = 0; return; }
+  if (state !== 'fly' || paused || photo.active || replay.active) { qT = 0; qFrames = 0; return; }
   qCool -= dt; qT += dt; qFrames++;
   if (qT < 2) return;
   const fps = qFrames / qT; qT = 0; qFrames = 0;
@@ -203,12 +247,31 @@ const hover = () => HOVER || (MODE !== 'free' && COURSE && COURSE.hover) || null
 const SUIT = '#f4f1ea', WING = '#ff3f8e';
 const flier = createFlier(scene);
 const { rig, pivot, model } = flier;
+const wake = vortices(scene, flier);
 const poseFlier = (sweep, legSpread, turn, flutter, standing) => flier.pose(sweep, legSpread, turn, flutter, standing, time);
 
 // canopy: a seven-cell wing in the colours of the suit
 const spray = createSpray(scene);
-const canopy = createCanopy(['#ff3f8e', '#ff6a2a', '#ffb52e', '#f4f1ea', '#ffb52e', '#ff6a2a', '#ff3f8e']);
+const classic = ['#ff3f8e', '#ff6a2a', '#ffb52e', '#f4f1ea', '#ffb52e', '#ff6a2a', '#ff3f8e'];
+const canopy = createCanopy(classic);
 rig.add(canopy);
+const kits = [['Volt', '#d8ff26'], ['Glacier', '#29daff'], ['Lava', '#ff4923'], ['Original', null]];
+let kit = 0;
+try { kit = Number(localStorage.getItem('eden-kit')) || 0; } catch {}
+function changeKit() {
+  if (!kits[kit]) kit = 0;
+  const [name, c] = kits[kit];
+  flier.setKit(c);
+  canopy.userData.recolour(c ? ['#142131', c, c, '#ffffff', c, c, '#142131'] : classic);
+  $('kit').title = 'Anzug wechseln · ' + name;
+  $('kit').style.color = c || '#ff67ac';
+  $('kit').disabled = false;
+}
+changeKit();
+$('kit').onclick = () => {
+  kit = (kit+1) % kits.length; changeKit();
+  try { localStorage.setItem('eden-kit',kit); } catch {}
+};
 
 // ---------------- particles ----------------
 const MAXP = 400;
@@ -263,17 +326,18 @@ function updateLines(dt, speed, intensity) {
 }
 
 // ---------------- audio ----------------
-let ac = null, master, windSrc, windFilter, windGain, noiseBuf, rotorGain = null, gore = null, burnGain = null, trainGain = null, trainFilter = null;
+let pressure, ac = null, master, windSrc, windFilter, windGain, noiseBuf, rotorGain = null, gore = null, burnGain = null, trainGain = null, trainFilter = null;
 function initAudio() {
   if (ac) { ac.resume(); return; }
   try {
     ac = new (window.AudioContext || window.webkitAudioContext)();
-    master = ac.createGain(); master.gain.value = 0.7; master.connect(ac.destination);
+    master = ac.createGain(); master.gain.value = muted ? 0 : 0.7; master.connect(ac.destination);
     gore = createGore(ac, master);
     noiseBuf = ac.createBuffer(1, ac.sampleRate * 2, ac.sampleRate);
     const d = noiseBuf.getChannelData(0);
     let last = 0;
     for (let i = 0; i < d.length; i++) { const w = Math.random() * 2 - 1; last = (last + 0.02 * w) / 1.02; d[i] = w * 0.5 + last * 3; }
+    if (ac.createStereoPanner) pressure = pressureSound(ac, master, noiseBuf);
     windSrc = ac.createBufferSource(); windSrc.buffer = noiseBuf; windSrc.loop = true;
     windFilter = ac.createBiquadFilter(); windFilter.type = 'bandpass'; windFilter.frequency.value = 400; windFilter.Q.value = 0.7;
     windGain = ac.createGain(); windGain.gain.value = 0;
@@ -351,6 +415,7 @@ const stick = $('stick'), knob = stick.querySelector('.knob');
 const RANGE = () => Math.min(window.innerWidth * 0.2, 80);
 canvas.addEventListener('pointerdown', e => {
   if (touchId !== null) return;
+  canvas.setPointerCapture(e.pointerId);
   touchId = e.pointerId; ox = e.clientX; oy = e.clientY;
   stick.style.left = ox + 'px'; stick.style.top = oy + 'px'; stick.style.display = 'block';
   knob.style.transform = 'translate(0,0)';
@@ -369,8 +434,41 @@ const release = e => { if (e.pointerId !== touchId) return; touchId = null; inX 
 canvas.addEventListener('pointerup', release);
 canvas.addEventListener('pointercancel', release);
 const keys = {};
-window.addEventListener('keydown', e => { keys[e.key] = true; if (e.key === ' ' && state === 'fly') deploy(); else if (e.key === ' ' && state === 'ride') jump(); });
-window.addEventListener('keyup', e => { keys[e.key] = false; });
+const keyName = e => ({KeyW:'ArrowUp', KeyS:'ArrowDown', KeyA:'ArrowLeft', KeyD:'ArrowRight'})[e.code] || e.key;
+window.addEventListener('keydown', e => {
+  if ($('guide').open) return;
+  if (!$('feats').classList.contains('hidden')) {
+    if (e.key === 'Escape') $('featsClose').click();
+    return;
+  }
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (e.code === 'KeyM' && !e.repeat) $('audio').click();
+  if (photo.active) {
+    if (e.key === 'Escape' || (e.code === 'KeyF' && !e.repeat)) closePhoto();
+    return;
+  }
+  if (state === 'menu' || P.ended) return;
+  if (e.key === 'Escape' || e.code === 'KeyP') {
+    if (!e.repeat) paused ? resumeGame() : pauseGame();
+    return;
+  }
+  if (paused) return;
+  keys[keyName(e)] = true;
+  if (e.key === ' ') {
+    e.preventDefault();
+    if (e.repeat) return;
+    if (state === 'fly') deploy();
+    else if (state === 'ride') jump();
+  }
+  if (e.code === 'KeyC' && !e.repeat) $('view').click();
+  if (e.code === 'KeyF' && !e.repeat) $('photoBtn').click();
+});
+window.addEventListener('keyup', e => { keys[keyName(e)] = false; });
+function resetInput() {
+  release({pointerId: touchId});
+  for (const key in keys) keys[key] = false;
+}
+window.addEventListener('blur', resetInput);
 function readInput() {
   let x = inX, y = inY;
   if (keys.ArrowLeft) x = -1; if (keys.ArrowRight) x = 1;
@@ -379,6 +477,7 @@ function readInput() {
 }
 
 // ---------------- game state ----------------
+let hudT = 0;
 let state = 'menu', time = 0, stateT = 0, shake = 0;
 let rideS = HELI ? HELI.home : 0, rideV = 0, exitS = null, rideT = 0;     // the helicopter: metres along its round, its speed, where the pilot last let go
 const P = {
@@ -416,6 +515,7 @@ const CAN_EV = [], OPEN_T = 2.4;
 // the machine on its round, or in its hover at the start of a course
 function heliPose(lean = 0) { const hv = (HOVER || state !== 'menu') && hover(); if (hv) HELI.place(hv[0], hv[1], hv[2], hv[3]); else HELI.set(rideS, rideV, lean); W.syncExit(); }
 function resetPlayer() {
+  resetInput();
   Object.assign(P, { armed: false, apFlare: false, apIn: false, stall: false, cl: 0.5, gam: 0, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
     score: 0, prox: 0, proxScore: 0, mult: 1, highT: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '', pin: 0, slideBonus: 0,
     steer: 0, vSteer: 0, flail: 0, rollIn: 0, settle: 0, drop: -1.9, ended: false,
@@ -457,7 +557,8 @@ function board(s) {
   resetPlayer();
   stopReplay(); paused = false; REC.length = 0; EVENTS.length = 0; PG_PASS.clear();
   $('menu').classList.add('hidden'); $('end').classList.add('hidden');
-  hud.style.display = 'block'; chuteBtn.style.display = 'none'; hint(''); rideUi(true);
+  hudT = 0; hint(''); vign.style.opacity = 0;
+  hud.style.display = 'block'; chuteBtn.style.display = 'none'; rideUi(true);
   camState.init = s === undefined && !hover() ? camState.init : false; camState.h = undefined;
 }
 function jump() {
@@ -472,21 +573,32 @@ function jump() {
   }
   state = 'exit'; stateT = 0;
   $('menu').classList.add('hidden'); $('end').classList.add('hidden');
+  hudT = 0; hint(''); vign.style.opacity = 0;
   hud.style.display = 'block';
   camState.h = undefined;
 }
-const startMode = m => { MODE = m; if (HELI) board(); else jump(); };
+const startMode = m => {
+  MODE = m;
+  if (HELI) board(); else jump();
+  camState.init = false;
+  camState.fov = camera.userData.base;
+  totalB.textContent = '0';
+};
 $('go').addEventListener('click', () => startMode('free'));
 $('goRings').addEventListener('click', () => startMode('rings'));
 $('goRace').addEventListener('click', () => startMode('race'));
-loadCourse(MAP.data + 'course.json').then(c => {
+if (!MAP.city) loadCourse(MAP.data + 'course.json').then(c => {
   COURSE = c; RINGS = createRings(scene, c.rings); RIVALS = createRivals(scene, c.bots, { heli: HELI, groundH });
   try { setGhost(JSON.parse(localStorage.getItem(GHOST_KEY))); } catch (e) {}
   $('goRings').disabled = $('goRace').disabled = false;
   $('goRings').querySelector('small').textContent = c.rings.length + (MAP.ringsSub || ' Ringe am Fels');
   const m = params.get('mode');
   if (AUTO && (m === 'rings' || m === 'race')) startMode(m);
-}).catch(() => {});
+}).catch(() => {
+  $('otherModes').hidden = true;
+  loadEl.style.display = 'block';
+  loadEl.innerHTML = 'Kursdaten fehlen. <a href="">Neu laden</a>';
+});
 $('again').addEventListener('click', () => jump());
 jumpBtn.addEventListener('click', () => { if (state === 'ride') jump(); });
 // skip ahead to a little before the next named place (five seconds before a summit; before Zuoz, the run up the valley)
@@ -1197,9 +1309,11 @@ function updateCamera(dt) {
   if (HELI && (state === 'ride' || state === 'exit')) {
     W.rideCam(_v, _w); want = _v; look = _w;
     k = 16;
-  } else if (state === 'menu' || state === 'exit') {
-    const a = Math.sin(time * 0.15) * 0.5;
-    W.menuCam(a, _v, _w); want = _v; look = _w;
+  } else if (state === 'exit') {
+    // Push the camera forward from over the pilot's shoulder at takeoff.
+    const t = smooth(0, 0.4, stateT);
+    want = fromExit(_v, 1.55 - 1.25*t, 3.3 + t, -5.1 - t);
+    look = fromExit(_w, 0, 0.9 - 1.8*t, 0.4 + 4*t);
     k = 3;
   } else if (state === 'fly' || state === 'slide') {
     // camera rides close behind the flier: only its direction is smoothed, so the flier never runs away
@@ -1208,8 +1322,8 @@ function updateCamera(dt) {
     camState.g = lerp(camState.g, Math.max(P.gamma, -1.3), 1 - Math.exp(-dt * 4));
     const ch = Math.cos(camState.g);
     const dx = Math.sin(camState.h) * ch, dy = Math.sin(camState.g), dz = Math.cos(camState.h) * ch;
-    const back = 4.6 + P.V * 0.012;
-    want = _v.set(P.pos.x - dx * back, P.pos.y - dy * back + 2.0, P.pos.z - dz * back);
+    const back = closeCam ? 3.15 + P.V * 0.005 : 4.6 + P.V * 0.012;
+    want = _v.set(P.pos.x - dx * back, P.pos.y - dy * back + (closeCam ? 1.05 : 2.0), P.pos.z - dz * back);
     look = _w.set(P.pos.x + dx * 16, P.pos.y + dy * 16 - 0.6, P.pos.z + dz * 16);
     k = 16;
   } else if (state === 'canopy') {
@@ -1260,10 +1374,10 @@ function updateCamera(dt) {
     shake = Math.max(0, shake - dt * 1.5);
   }
   camera.lookAt(camState.look);
-  camState.roll = lerp(camState.roll, state === 'fly' ? P.bank * 0.22 : 0, Math.min(1, dt * 4));
+  camState.roll = lerp(camState.roll, state === 'fly' ? P.bank * (closeCam ? 0.48 : 0.22) : 0, Math.min(1, dt * 4));
   camera.rotateZ(-camState.roll);
   const base = camera.userData.base;
-  const fov = state === 'fly' ? base + clamp((P.V - 40) / 40, 0, 1) * 10 : base;
+  const fov = state === 'fly' ? base + (closeCam ? 9 : 0) + clamp((P.V - 40) / 40, 0, 1) * 10 : base;
   camState.fov = lerp(camState.fov, fov, Math.min(1, dt * 3));
   camera.fov = camState.fov; camera.updateProjectionMatrix();
   camera.userData.sky.position.copy(camera.position);
@@ -1272,11 +1386,20 @@ function updateCamera(dt) {
 // ---------------- HUD ----------------
 const totalB = $('total').querySelector('b'), navI = $('nav').querySelector('i'), navS = $('nav').querySelector('span');
 const H = { agl: $('sAgl'), prox: $('proxScore'), multi: $('proxMulti'), fill: $('proxFill'), spd: $('sSpd') };
-let hudT = 0;
+
 function updateHud(dt) {
   hudT -= dt; if (hudT > 0) return; hudT = 0.08;
   const agl = Math.max(0, P.pos.y - groundOrWater(P.pos.x, P.pos.z));
   H.agl.textContent = Math.round(agl);
+  $('view').hidden = state !== 'fly';
+  $('photoBtn').hidden = !['fly','canopy','ride'].includes(state);
+  $('pauseBtn').hidden = $('photoBtn').hidden;
+  const elapsed = Math.floor(state === 'ride' ? stateT : P.flightT);
+  $('clock').textContent = Math.floor(elapsed / 60) + ':' + String(elapsed % 60).padStart(2, '0');
+  $('distance').textContent = (P.dist / 1000).toFixed(2) + ' km';
+  $('gauge').style.setProperty('--v', Math.min(100, P.V * 3.6 / 3.5) + '%');
+  $('speed').classList.toggle('low', state === 'fly' && P.armed && agl < 30);
+  $('nav').dataset.mode = state === 'ride' ? 'Anflug' : state === 'canopy' ? 'Schirm' : MODE === 'rings' ? 'Parcours' : MODE === 'race' ? 'Rennen' : 'Freiflug';
   H.spd.textContent = Math.round(P.V * 3.6);
   H.prox.textContent = Math.round(P.proxScore).toLocaleString('de-CH');
   H.multi.textContent = 'x' + P.mult;
@@ -1316,7 +1439,7 @@ const REC = [], EVENTS = [];
 // the closest pass by each paraglider (id -> metres, flight time, tandem): the replay shows those from his helmet camera
 const PG_PASS = new Map();
 function pgNear(id, d, tandem) { const r = PG_PASS.get(id); if (!r || d < r.d) PG_PASS.set(id, { id, d, t: P.flightT, tandem }); }
-let paused = false;
+let paused = false, pausedScene = null;
 function recordSample(agl) {
   const c = state === 'canopy' ? P.canopyT : 0;
   REC.push({ t: P.flightT, x: P.pos.x, y: P.pos.y, z: P.pos.z, h: P.h, g: P.gamma, b: P.bank, pin: P.pin || 0, st: !!P.stall, aoa: P.aoa, agl, V: P.V, rs: P.steer, fl: P.flail, wt: P.wt, wd: P.wd, wk: P.wk, cs: P.cs,
@@ -1402,10 +1525,10 @@ const replayLabel = $('replayLabel');
 function startReplay(crashed) {
   replay.clips = buildClips(crashed);
   if (!replay.clips.length) return;
-  replay.active = true; replay.i = 0;
+  replay.active = true; replay.i = 0; $('film').hidden = false;
   beginClip();
 }
-function stopReplay() { if (W.air && W.air.pg) W.air.pg.ride(null); replay.active = false; spray.clear(); replayLabel.style.display = 'none'; camera.up.set(0, 1, 0); trail.visible = false; }
+function stopReplay() { $('film').hidden = true; if (W.air && W.air.pg) W.air.pg.ride(null); replay.active = false; spray.clear(); replayLabel.style.display = 'none'; camera.up.set(0, 1, 0); trail.visible = false; }
 // smoke trail behind the pilot in replays (like the smoke wingsuit pilots wear for shows)
 const TRAIL_N = 70, TRAIL_AGE = 3.2;
 const trail = (() => {
@@ -1592,25 +1715,177 @@ function replayUpdate(dt) {
 }
 // pause during the flight: shows the montage of the flight so far
 function pauseGame() {
-  if (state !== 'fly' || paused) return;
+  if (!['fly','canopy','ride'].includes(state) || paused || photo.active) return;
   paused = true;
   hud.style.display = 'none'; chuteBtn.style.display = 'none';
   $('pause').classList.remove('hidden');
-  startReplay(false);
+  resetInput();
+  rideUi(false);
+  if (state === 'fly') {
+    pausedScene = { train: W.rail?.snap(), air: W.air?.snap() };
+    startReplay(false);
+  }
 }
 function resumeGame() {
   if (!paused) return;
   stopReplay();
+  if (pausedScene && state === 'fly') {
+    W.rail?.show(pausedScene.train); W.air?.show(pausedScene.air);
+    canopy.visible = false;
+  }
+  pausedScene = null;
   paused = false;
   $('pause').classList.add('hidden');
   hud.style.display = 'block';
   camState.init = false; camState.h = undefined;
+  rideUi(state === 'ride');
   last = performance.now();
 }
 $('pauseBtn').addEventListener('click', e => { e.stopPropagation(); pauseGame(); });
 $('resume').addEventListener('click', resumeGame);
 $('restart').addEventListener('click', () => { paused = false; $('pause').classList.add('hidden'); jump(); });
-window.addEventListener('keydown', e => { if (e.key === 'p' || e.key === 'Escape') paused ? resumeGame() : pauseGame(); });
+$('back').onclick = () => {
+  paused = false; $('pause').classList.add('hidden'); $('toMenu').click();
+  vign.style.opacity = 0; hint(''); resetInput();
+};
+preferences();
+$('audio').onclick = () => { muted = !muted; preferences(); };
+$('view').onclick = () => {
+  if (state !== 'fly') return;
+  closeCam = !closeCam; preferences();
+  toast(closeCam ? 'Nahkamera' : 'Verfolgerkamera');
+};
+
+
+// A separate orbit camera keeps the live chase camera, replay and physics intact.
+const photoCam = new THREE.PerspectiveCamera(48, 1, 0.18, 95000);
+const orbit = $('orbit'), zoom = $('zoom');
+$('photoBtn').onclick = () => {
+  if (paused || !['fly', 'ride', 'canopy'].includes(state)) return;
+  resetInput();
+  photo.active = true;
+  photo.target = rig.position.clone();
+  photo.target.y += state === 'canopy' ? 4.5 : state === 'ride' ? 1.4 : 0;
+  photo.radius = (state === 'canopy' ? 20 : state === 'ride' ? 24 : 6.2);
+  photo.yaw = P.h + Math.PI + 0.78;
+  photo.pitch = 0.16;
+  zoom.value = '48';
+  $('photo').hidden = false;
+  hud.style.display = chuteBtn.style.display = 'none';
+  rideUi(false); vign.style.opacity = 0;
+  lineMesh.visible = false;
+  if (ac) ac.suspend();
+};
+orbit.onpointerdown = e => {
+  if (photo.pointer != null) return;
+  orbit.setPointerCapture(e.pointerId);
+  photo.pointer = e.pointerId; photo.x = e.clientX; photo.y = e.clientY;
+};
+orbit.onpointermove = e => {
+  if (photo.pointer !== e.pointerId) return;
+  photo.yaw += (e.clientX - photo.x) * 0.009;
+  photo.pitch = clamp(photo.pitch + (e.clientY - photo.y) * 0.006, -1.45, 1.45);
+  photo.x = e.clientX; photo.y = e.clientY;
+};
+orbit.onlostpointercapture = () => { photo.pointer = null; };
+orbit.onwheel = e => { zoom.value = clamp(+zoom.value - Math.sign(e.deltaY) * 3, 18, 92); };
+// The highlight director keeps its own playhead. Inspect any part of the
+// recording in the photo camera without changing its clips or the race clock.
+const seek = $('seek'), still = {};
+function playing(on) {
+  photo.playing = on;
+  $('play').textContent = on ? 'Ⅱ' : '▶';
+}
+$('film').onclick = () => {
+  if (!replay.active || REC.length < 2) return;
+  photo.active = photo.film = true;
+  photo.panel = paused ? $('pause') : $('end');
+  photo.panel.classList.add('hidden');
+  replayLabel.style.display = 'none'; trail.visible = false;
+  $('film').hidden = true; $('photo').hidden = $('filmBar').hidden = false;
+  $('rate').textContent = '1×'; photo.rate = 1;
+  seek.min = REC[0].t; seek.max = REC[REC.length - 1].t;
+  seek.value = replay.t; photo.at = +seek.value;
+  photo.target = new THREE.Vector3(); photo.yaw = 0.67; photo.pitch = 0.27;
+  zoom.value = '52';
+  spray.clear(); guts.show(-1);
+  if (W.air?.pg) W.air.pg.ride(null);
+  if (ac) ac.suspend();
+  playing(false);
+};
+$('play').onclick = () => {
+  if (photo.at >= +seek.max - 0.01) photo.at = +seek.min;
+  playing(!photo.playing);
+};
+seek.oninput = () => { playing(false); photo.at = +seek.value; };
+$('rate').onclick = () => {
+  photo.rate = photo.rate === 1 ? 0.25 : photo.rate === 0.25 ? 0.5 : 1;
+  $('rate').textContent = photo.rate + '×';
+};
+function filmFrame(dt) {
+  if (photo.playing) {
+    photo.at = Math.min(+seek.max, photo.at + dt * photo.rate);
+    if (photo.at >= +seek.max) playing(false);
+    seek.value = photo.at;
+  }
+  const a = sampleAt(photo.at, still);
+  $('timecode').textContent = photo.at.toFixed(1) + ' s';
+  applyPose(a);
+  if (W.rail) W.rail.show(a.tr);
+  if (W.air) W.air.show(a.ar);
+  if (HELI && !hover()) HELI.set(exitS + HELI.speed * photo.at);
+  const opening = smooth(0, 1.3, a.c);
+  photo.target.copy(rig.position); photo.target.y += 4.5 * opening;
+  photo.radius = 6.4 + 14 * opening;
+  sun.position.copy(rig.position).add(SUN_OFF);
+  sun.target.position.copy(rig.position);
+  groundShadow();
+  return a.h + Math.PI;
+}
+function updatePhoto(dt = 0) {
+  const yaw = photo.yaw + (photo.film ? filmFrame(dt) : 0);
+  const cam = photoCam, radius = photo.radius * Math.max(1, 0.68 / camera.aspect);
+  const r = radius * Math.cos(photo.pitch);
+  cam.position.set(r * Math.sin(yaw), radius * Math.sin(photo.pitch), r * Math.cos(yaw)).add(photo.target);
+  cam.position.y = Math.max(cam.position.y, groundOrWater(cam.position.x, cam.position.z) + 0.6);
+  cam.lookAt(photo.target);
+  cam.aspect = camera.aspect; cam.fov = 110 - Number(zoom.value);
+  cam.updateProjectionMatrix();
+  camera.userData.sky.position.copy(cam.position);
+  if (photo.film) {
+    W.update(0, time, cam, photo.target);
+    if (MODE === 'race' && RIVALS) RIVALS.update(photo.at, time, cam, 0);
+  } else W.T.update(cam, photo.target);
+  post.render(scene, cam, {blur: 0, time});
+}
+$('capture').onclick = () => {
+  if (!photo.active) return;
+  updatePhoto();
+  canvas.toBlob(blob => {
+    if (!blob) return;
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(blob);
+    link.download = 'Eden-' + MAP_ID + '-' + Date.now() + '.png';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+  }, 'image/png');
+};
+function closePhoto() {
+  photo.active = false; photo.pointer = null;
+  $('photo').hidden = true;
+  if (photo.film) {
+    photo.film = false;
+    $('filmBar').hidden = true; $('film').hidden = false;
+    photo.panel.classList.remove('hidden'); replayLabel.style.display = 'block';
+    replay.snap = true;
+  } else {
+    hud.style.display = 'block'; rideUi(state === 'ride');
+  }
+  resetInput();
+  if (ac) ac.resume();
+  last = performance.now(); hudT = 0;
+}
+$('photoExit').onclick = closePhoto;
 
 // ---------------- main loop ----------------
 let last = performance.now();
@@ -1618,14 +1893,21 @@ let sprayT = 0;
 const _proj = new THREE.Vector3(), _ctr = new THREE.Vector2();
 function frame(now) {
   const dt = Math.min((now - last) / 1000, 1 / 20);
-  last = now; time += dt;
+  last = now; if (!photo.active) time += dt;
   toastCool -= dt;
   if (!params.has('debug')) adaptQuality(dt);
 
+  if (photo.active) {
+    updatePhoto(dt);
+    requestAnimationFrame(frame);
+    return;
+  }
   if (!window.__pause && !paused) step(dt);
   if (replay.active) replayUpdate(DEBUG && window.__replayHold ? 0 : dt);
-  else { updateFlierVisual(dt); updateCamera(dt); }
-  if (state !== 'menu' && !paused) updateHud(dt);
+  else if (state === 'menu' && !camOverride) {
+    panorama(MAP_ID, camera, flier, groundH, reduced.matches ? 0 : time);
+  } else if (!paused) { updateFlierVisual(dt); updateCamera(dt); }
+  if (state !== 'menu' && !paused && !P.ended) updateHud(dt);
   if (MODE === 'rings' && RINGS) RINGS.update(dt, time, camera);
   if (MODE === 'race' && RIVALS) RIVALS.update(replay.active ? replay.t : state === 'menu' || state === 'ride' || state === 'exit' ? 0 : RS.t, time, camera, state === 'exit' ? Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) : 0);
   updateParticles(dt);
@@ -1633,7 +1915,15 @@ function frame(now) {
   spray.update(replay.active ? dt * replay.rate : window.__pause ? 0 : dt, window.innerHeight * SCENE_DPR);
 
   const flyIntensity = state === 'fly' ? clamp((P.V - 35) / 35, 0, 1) * 0.7 + clamp((40 - (P.pos.y - groundOrWater(P.pos.x, P.pos.z))) / 40, 0, 1) * 0.5 : 0;
-  W.update(dt, time, camera, replay.active ? replay.pos : P.pos);
+  W.update(dt, time, camera, replay.active ? replay.pos : state === 'menu' ? rig.position : P.pos);
+  if (state === 'menu') {
+    for (const f of W.beams) f.beam.material.uniforms.uA.value = 0;
+    if (W.dam) W.dam.touch.beam.material.uniforms.uA.value = 0;
+    if (W.crack) W.crack.beam.material.uniforms.uA.value = 0;
+  }
+  wake(dt, camera, state === 'fly' && !paused ? smooth(39, 70, P.V) : 0);
+  lineMesh.visible = !reduced.matches && state === 'fly' && !paused && P.V > 65;
+  if (lineMesh.visible) updateLines(dt, P.V, smooth(65, 113, P.V) * 0.22);
   sprayT -= dt;
   if (sprayT <= 0) {
     sprayT = 0.06;
@@ -1647,9 +1937,10 @@ function frame(now) {
   if (ac) {
     const t = ac.currentTime;
     const v = replay.active ? (replay.cur.V || 0) * 0.7 : paused ? 0 : state === 'fly' ? P.V : state === 'canopy' ? P.V * 0.6 : 0;
+    if (pressure) pressure(v, replay.active ? replay.cur.b : P.bank, state === 'fly' && !paused ? 1 - smooth(3, 40, P.pos.y - groundOrWater(P.pos.x, P.pos.z)) : 0);
     windFilter.frequency.setTargetAtTime(250 + v * 18, t, 0.1);
-    windGain.gain.setTargetAtTime(Math.min(0.9, v * 0.008 + flyIntensity * 0.35), t, 0.1);
-    if (rotorGain) { const d = camera.position.distanceTo(HELI.group.position); rotorGain.gain.setTargetAtTime(state === 'menu' && !burnGain ? 0 : 0.5 / (1 + d * d / 3600), t, 0.15); }
+    windGain.gain.setTargetAtTime(state === 'menu' ? 0 : Math.min(0.9, v * 0.008 + flyIntensity * 0.35), t, 0.1);
+    if (rotorGain) { const d = camera.position.distanceTo(HELI.group.position); rotorGain.gain.setTargetAtTime(state === 'menu' ? 0 : 0.5 / (1 + d * d / 3600), t, 0.15); }
     if (burnGain) burnGain.gain.setTargetAtTime(HELI.burn ? 1.3 : 0, t, HELI.burn ? 0.05 : 0.25);
     if (trainGain) { const k = paused ? 0 : W.rail.loudness(camera.position); trainGain.gain.setTargetAtTime(Math.min(0.8, k * 1.6), t, 0.2); trainFilter.frequency.setTargetAtTime(200 + 500 * Math.min(1, k * 3), t, 0.2); }
   }
@@ -1661,12 +1952,13 @@ function frame(now) {
   camera.userData.sky.position.copy(camera.position);
   camera.userData.sky.material.uniforms.uTime.value = time;
   _proj.copy(replay.active ? replay.pos : P.pos).project(camera);
-  const blur = state === 'fly' && !camOverride ? clamp((P.V * 3.6 - 120) / 160, 0, 1) * (0.55 + 0.45 * clamp((30 - (P.pos.y - groundOrWater(P.pos.x, P.pos.z))) / 25, 0, 1)) : 0;
+  const blur = !reduced.matches && state === 'fly' && !camOverride ? clamp((P.V * 3.6 - 120) / 160, 0, 1) * (0.55 + 0.45 * clamp((30 - (P.pos.y - groundOrWater(P.pos.x, P.pos.z))) / 25, 0, 1)) : 0;
   post.render(scene, camera, { blur: replay.active ? replay.blur : blur, time, center: _ctr.set(_proj.x * 0.5 + 0.5, _proj.y * 0.5 + 0.5), exposure: 1.0 });
+  if (!$('menu').classList.contains('ready')) $('menu').classList.add('ready');
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
 
 if (params.has('debug')) window.__game = { stepN: (n, dt) => { for (let i = 0; i < n; i++) { step(dt); if (window.__pause && !replay.active) { stepping = dt; updateFlierVisual(dt); stepping = 0; spray.update(dt, window.innerHeight * SCENE_DPR); } } }, spray, get clips() { return replay.clips; }, get replayT() { return replay.t; }, get replayRate() { return replay.rate; }, gotoClip: i => { replay.i = i; beginClip(); }, seekReplay: t => { replay.t = t; replayUpdate(0); }, get pgPass() { return [...PG_PASS.values()]; }, P, SW, W, START, get mode() { return MODE; }, startMode, get rings() { return RINGS; }, get rivals() { return RIVALS; }, get race() { return RS; }, get course() { return COURSE; }, renderer, setQuality, nextClip: () => { replay.i = (replay.i + 1) % replay.clips.length; beginClip(); for (let k = 0; k < 20; k++) replayUpdate(0.05); }, get clipCount() { return replay.clips.length; }, get state() { return state; }, groundH, TX, TZ, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
-document.addEventListener('visibilitychange', () => { if (ac) document.hidden ? ac.suspend() : ac.resume(); });
+document.addEventListener('visibilitychange', () => { if (ac) document.hidden || photo.active ? ac.suspend() : ac.resume(); });
 

@@ -136,6 +136,42 @@ function paintSuit() {
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4; t.wrapS = t.wrapT = THREE.RepeatWrapping;
   return t;
 }
+// A single print, mirrored across the spine. The same planar UVs span the
+// leg wing, torso and both arms, even while the ribs flex in a turn.
+function raceSuit(colour) {
+  const c = document.createElement('canvas'); c.width = c.height = 1024;
+  const g = c.getContext('2d');
+  g.scale(2,2);
+  const ink = '#101d2a', ice = '#f5f8ff';
+  g.fillStyle = ink; g.fillRect(0,0,512,512);
+  const band = (y, w, col) => {
+    g.fillStyle = col; g.beginPath();
+    g.moveTo(256,y); g.lineTo(500,y-223); g.lineTo(500,y-223+w);
+    g.lineTo(256,y+w); g.fill();
+  };
+  for (const sign of [-1,1]) {
+    g.save(); g.translate(256,0); g.scale(sign,1); g.translate(-256,0);
+    band(192,94,colour); band(295,9,ice); band(316,3,ice);
+    band(360,22,'#293b4e'); band(408,64,ice); band(445,14,colour);
+    for(let i=0;i<12;i++) band(248+i*3,1,'#111c2926');
+    g.restore();
+  }
+  // Reinforced cuffs, reflective piping, wing insignia and a Swiss flag.
+  g.fillStyle = colour; g.fillRect(0,459,512,9);
+  g.fillStyle = ink; g.fillRect(0,468,512,44);
+  g.save(); g.translate(256,348); g.scale(0.86,0.86); g.translate(-29,-17);
+  g.fillStyle = ice;
+  g.fill(new Path2D('M0 2h19l10 10L39 2h19L41 16h-6l-6 7-6-7h-6zm13 16h9l7 8 7-8h9L29 34zM24 2h10l-5 6z'));
+  g.restore();
+  g.fillStyle = '#ec2534'; g.fillRect(246,261,20,20);
+  g.fillStyle = '#fff'; g.fillRect(250,269,12,4); g.fillRect(254,265,4,12);
+  g.fillStyle = '#ffffff14';
+  for (let k=0;k<512;k+=3) { g.fillRect(k,0,0.5,512); g.fillRect(0,k,512,0.5); }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  return t;
+}
+
 // helmet paint, seen from the side: u = front -> back, v = bottom -> top; bands sweep back from the visor pivot
 function paintHelmet(base, bands) {
   const c = document.createElement('canvas'); c.width = 256; c.height = 256;
@@ -163,7 +199,9 @@ function gloss(m, k, f0, tintA = [1, 1, 1], tintB = tintA) {
       { vec3 vd = normalize(vViewPosition);
         vec3 rw = normalize((vec4(reflect(-vd, normal), 0.0) * viewMatrix).xyz);
         float fr = pow(1.0 - clamp(dot(vd, normal), 0.0, 1.0), 4.0);
-        vec3 env = mix(vec3(0.16, 0.2, 0.13), mix(vec3(1.0, 1.0, 1.0), vec3(0.2, 0.42, 0.9), smoothstep(0.0, 0.6, rw.y)), smoothstep(-0.1, 0.03, rw.y));
+        float ridge = 0.05 * sin(15.0 * rw.x + rw.z) + 0.026 * cos(28.0 * rw.z);
+        vec3 env = mix(vec3(0.09, 0.13, 0.17), mix(vec3(1.0, 1.0, 1.0), vec3(0.2, 0.42, 0.9), smoothstep(0.0, 0.6, rw.y)), smoothstep(-0.025, 0.012, rw.y - ridge));
+        env += vec3(2.8,1.65,0.75) * pow(max(0.0, dot(rw,normalize(vec3(0.5,0.3,-0.8)))), 110.0);
         outgoingLight += env * mix(${v3(tintA)}, ${v3(tintB)}, fr) * (${f0.toFixed(3)} + ${(1 - f0).toFixed(3)} * fr) * ${k.toFixed(3)}; }
       #include <opaque_fragment>`);
   };
@@ -186,7 +224,16 @@ function ribMaterial(map, cells) {
       diffuseColor.rgb *= 1.0 - 0.22 * under;
       diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.03), smoothstep(0.955, 0.975, vv));
       float inlet = under * smoothstep(0.05, 0.065, vv) * smoothstep(0.2, 0.185, vv) * smoothstep(0.16, 0.24, cell) * smoothstep(0.84, 0.76, cell) * step(0.5, mod(floor(cx), 2.0));
-      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.02), inlet);`);
+      diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.02), inlet);`)
+      .replace('#include <opaque_fragment>', `
+        // Backlight through the inflated nylon and a soft grazing highlight.
+        float edge = pow(1.0 - clamp(dot(normalize(vViewPosition),normal),0.,1.),3.);
+        outgoingLight += vec3(0.14,0.18,0.24) * edge;
+        #if NUM_DIR_LIGHTS > 0
+          float through = max(0., dot(-normal, directionalLights[0].direction));
+          outgoingLight += diffuseColor.rgb * (0.13 + 0.105 * directionalLights[0].color * through);
+        #endif
+        #include <opaque_fragment>`);
   };
   m.customProgramCacheKey = () => 'rib2_' + cells;
   return m;
@@ -600,7 +647,16 @@ export function createFlier(scene, opts = {}) {
     apply(p = sim.p, t = time) { time = t; ragApply(p); },
   };
   pose(0, 0, 0, 0, true, 0);
-  return { rig, pivot, model, head, pose, poseCanopy, fly, hand, foot, ragdoll };
+  const originalHelmet = helmetMat.map;
+  function setKit(colour) {
+    if (suitMat.map !== suitTex) suitMat.map.dispose();
+    if (helmetMat.map !== originalHelmet) helmetMat.map.dispose();
+    const print = colour ? raceSuit(colour) : suitTex;
+    for (const m of [suitMat, wingMatA, wingMatL]) m.map = print;
+    helmetMat.map = colour ? paintHelmet('#eeeeed',[colour,'#111e2a',colour]) : originalHelmet;
+    accent.color.set(colour || '#ff6a2a');
+  }
+  return { rig, pivot, model, head, pose, poseCanopy, fly, hand, foot, ragdoll, setKit };
 }
 
 // pivot height above the feet when the pilot stands or hangs upright, and where the risers meet the shoulders (rig units)

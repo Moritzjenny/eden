@@ -3,8 +3,8 @@
   "short_name": "Wingsuit",
   "start_url": "./",
   "display": "fullscreen",
-  "orientation": "portrait",
-  "background_color": "#9fd0f0",
-  "theme_color": "#9fd0f0",
+  "orientation": "any",
+  "background_color": "#0b1621",
+  "theme_color": "#0b1621",
   "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png" }]
 }

@@ -56,9 +56,13 @@ export function createPost(renderer) {
         float amt = uBlur * smoothstep(0.12, 0.75, r) * 0.085;
         vec2 dir = (vUv - uCenter) * amt;
         float j = hash(vUv * 731.0 + uTime) * 0.6;
-        vec3 col = vec3(0.0);
-        for (int i = 0; i < 8; i++) { float t = (float(i) + j) / 8.0; col += texture2D(tScene, vUv - dir * t).rgb; }
-        col /= 8.0;
+        vec3 col;
+        if (amt < 0.001) col = texture2D(tScene,vUv).rgb;
+        else {
+          col = vec3(0.0);
+          for (int i = 0; i < 8; i++) { float t = (float(i) + j) / 8.0; col += texture2D(tScene, vUv - dir * t).rgb; }
+          col /= 8.0;
+        }
         col += texture2D(tBloom, vUv).rgb * 0.35;
         col *= uExposure;
         col = aces(col);

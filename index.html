@@ -8,17 +8,18 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Wingsuit">
-<meta name="theme-color" content="#9fd0f0">
+<meta name="theme-color" content="#0b1621">
 <link rel="apple-touch-icon" href="icon.png">
 <link rel="manifest" href="manifest.webmanifest">
 <title>Wingsuit Eden</title>
+<link rel="preload" href="vendor/barlow.woff" as="font" type="font/woff" crossorigin>
 <style>
   :root {
     --sat: env(safe-area-inset-top, 0px);
     --sab: env(safe-area-inset-bottom, 0px);
   }
   html, body {
-    margin: 0; height: 100%; overflow: hidden; background: #9fd0f0;
+    margin: 0; height: 100%; overflow: hidden; background: #0b1621;
     touch-action: none; user-select: none; -webkit-user-select: none;
     -webkit-touch-callout: none; overscroll-behavior: none;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
@@ -91,9 +92,6 @@
     background: linear-gradient(180deg, rgba(10,30,60,.05) 0%, rgba(10,30,60,.6) 100%); }
   .screen.hidden { display: none; }
   h1 { margin: 0; font-size: 54px; line-height: .95; font-weight: 900; letter-spacing: 1px; }
-  h1 small { display: block; font-size: 17px; letter-spacing: 4px; white-space: nowrap; font-weight: 800; opacity: .9; margin-top: 6px; }
-  .info { font-size: 14.5px; line-height: 1.42; max-width: 340px; font-weight: 600; text-shadow: 0 2px 4px rgba(0,0,0,.5);
-    background: rgba(0,0,0,.18); border-radius: 16px; padding: 12px 16px; text-align: left; }
   .btn { font: inherit; font-size: 24px; font-weight: 900; padding: 16px 46px; border: 0; border-radius: 40px;
     background: #ffd23a; color: #5a3b00; box-shadow: 0 6px 0 #c99a00, 0 10px 20px rgba(0,0,0,.25); }
   .btn:active { transform: translateY(4px); box-shadow: 0 2px 0 #c99a00; }
@@ -104,18 +102,6 @@
   #endTitle { font-size: 40px; }
   .modes { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; }
   .modes .btn { font-size: 21px; padding: 13px 22px; min-width: 140px; }
-  .maps { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; width: 100%; max-width: 440px; margin-left: auto; margin-right: auto; }
-  .chip { font: inherit; font-size: 13.5px; font-weight: 800; padding: 8px 0; text-align: center; white-space: nowrap; border-radius: 22px; border: 2px solid rgba(255,255,255,.55); background: rgba(0,0,0,.25); color: #fff; }
-  .chip.on { background: #fff; color: #17304f; border-color: #fff; }
-  .modes .btn small { display: block; font-size: 11px; font-weight: 700; opacity: .75; margin-top: 2px; }
-  .btn.alt { background: #ff6a3a; color: #fff; box-shadow: 0 6px 0 #b8421c, 0 10px 20px rgba(0,0,0,.25); }
-  .btn.alt:active { box-shadow: 0 2px 0 #b8421c; }
-  .btn.race { background: #2f8bff; color: #fff; box-shadow: 0 6px 0 #1c5cb8, 0 10px 20px rgba(0,0,0,.25); }
-  .btn.race:active { box-shadow: 0 2px 0 #1c5cb8; }
-  .modes.two { flex-wrap: nowrap; width: 100%; max-width: 340px; margin-top: -4px; }
-  .modes.two .btn { flex: 1 1 0; min-width: 0; font-size: 18px; padding: 9px 8px; }
-  @media (max-height: 760px) { .info { font-size: 13px; line-height: 1.38; padding: 9px 13px; } #menu .modes .btn { padding-top: 9px; padding-bottom: 9px; } }
-  @media (max-height: 700px) { .info { font-size: 12px; line-height: 1.32; } #menu h1 { font-size: 34px; } }
   #res .row.me { background: rgba(255,255,255,.16); border-radius: 8px; margin: 0 -8px; padding: 0 8px; }
   #res .row.sep { border-top: 2px solid rgba(255,255,255,.4); margin-top: 5px; height: 5px; }
   .replayScreen { justify-content: flex-end; padding-bottom: calc(26px + var(--sab)); gap: 10px;
@@ -169,6 +155,7 @@
   .feat.k3 .fp div { background: #ffd23a; }
   .feat .fv { font-size: 11px; opacity: .6; }
 </style>
+<link rel="stylesheet" href="eden.css?v=__VERSION__">
 </head>
 <body>
 <canvas id="game"></canvas>
@@ -181,52 +168,90 @@
     <div id="prox"><span>PROXIMITY</span><b id="proxScore">0</b><em id="proxMulti">x1</em><div id="proxBar"><div id="proxFill"></div></div></div>
   </div>
   <div id="nav" class="t"><i>⬆</i> <span>0 km</span></div>
-  <div id="speed" class="t"><div><b id="sSpd">0</b><span>km/h</span></div><div><b id="sAgl">0</b><span>m über Grund</span></div></div>
+  <div id="speed" class="t"><div id="gauge"></div><div><b id="sSpd">0</b><span>km/h</span></div><div><b id="sAgl">0</b><span>m über Grund</span></div></div>
   <div id="toast" class="t"></div>
   <div id="hint" class="t"></div>
-  <button id="pauseBtn">❚❚</button>
+  <div id="instruments">
+    <button id="pauseBtn" aria-label="Pause" title="Pause (P)"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="4"/></svg></button>
+    <button id="view" aria-label="Nahkamera" title="Kamera wechseln (C)"><svg viewBox="0 0 24 24"><rect x="2" y="6" width="13" height="12" rx="2"/><path d="m15 10 7-4v12l-7-4"/></svg></button>
+    <button id="photoBtn" aria-label="Fotomodus" title="Fotomodus (F)"><svg viewBox="0 0 24 24"><path d="M2 7h5l2-3h6l2 3h5v13H2z"/><circle cx="12" cy="13" r="4"/></svg></button>
+  </div>
+  <div id="mission"><b id="clock">0:00</b><span id="distance">0 km</span></div>
 </div>
-<button id="chute">🪂 SCHIRM</button>
+<button id="chute"><svg viewBox="0 0 24 24"><path d="M2 11a10 9 0 0 1 20 0H2l10 11 10-11M7 11c1-12 9-12 10 0l-5 11z"/></svg> Schirm</button>
 <button id="jumpBtn">ABSPRUNG</button>
 <button id="skipBtn">⏭</button>
 <div id="stick"><div class="base"></div><div class="knob"></div></div>
 
 <div id="menu" class="screen">
-  <h1 class="t">WINGSUIT<small id="mapTitle">&nbsp;</small></h1>
-  <div class="maps" id="maps"></div>
-  <div class="info">
-    ☝️ Ein Finger, irgendwo ziehen:<br>
-    ↔️ links / rechts = Kurve<br>
-    ⬇️ nach unten = hochziehen &nbsp;·&nbsp; ⬆️ nach oben = abtauchen, ganz nach oben = senkrechter Sturzflug<br>
-    🔥 Tief über Grate, Wände &amp; Wälder = Proximity-Punkte, länger tief = Multiplikator (bis x5)<br>
-    🪂 Schirm: ⬇️ bremsen (zu lange = Abriss) · ⬆️ antauchen · ↔️ hart = Steilspirale<br>
-    <span id="mapInfo"></span>
+  <header>
+    <div class="brand" aria-label="Eden Wingsuit"><svg viewBox="0 0 58 34" aria-hidden="true"><path fill="currentColor" stroke="none" d="M0 2h19l10 10L39 2h19L41 16h-6l-6 7-6-7h-6zm13 16h9l7 8 7-8h9L29 34zM24 2h10l-5 6z"/></svg><b>EDEN</b><span>WINGSUIT</span></div>
+    <div class="tools">
+      <button id="featsBtn" aria-label="Erfolge"><svg viewBox="0 0 24 24"><path d="M6 4h12v5a6 6 0 0 1-12 0zM6 6H2q0 7 6 7m10-7h4q0 7-6 7m-4 2v5m-5 0h10"/></svg><span id="featText">Erfolge</span></button>
+      <button id="brief" aria-label="Flugbriefing und Steuerung"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9 9a3 3 0 1 1 4 2.8q-1 .3-1 2.2m0 2v1"/></svg><span>Briefing</span></button>
+      <button id="kit" aria-label="Anzug wechseln" disabled><svg viewBox="0 0 24 24"><path d="M8 3 1 7l3 5 3-2v11h10V10l3 2 3-5-7-4a4 4 0 0 1-8 0Z"/></svg></button>
+      <button id="audio" aria-label="Stummschalten" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M3 9h4l5-5v16l-5-5H3z"/><path class="audible" d="M15 8q4 4 0 8m3-11q7 7 0 14"/><path class="silent" d="m16 9 6 6m0-6-6 6"/></svg></button>
+    </div>
+  </header>
+  <main>
+    <div class="eyebrow"><i></i><span id="area"></span></div>
+    <h1 id="mapTitle">EDEN</h1>
+    <div id="facts"><svg viewBox="0 0 24 24"><path d="M1 20 10 4l5 9 3-5 5 12zM7 10l3 2 2-3"/></svg><span id="alt"></span><u></u><span id="launch"></span></div>
+    <div id="actions">
+      <button id="go" disabled><span>Freiflug<small id="goLabel"></small></span><svg viewBox="0 0 24 24"><path d="M2 12h19m-8-8 8 8-8 8"/></svg></button>
+      <div id="otherModes">
+        <button id="goRings" disabled><svg viewBox="0 0 24 24"><circle cx="11" cy="12" r="9"/><circle cx="11" cy="12" r="5"/><path d="M11 12h12"/></svg>Parcours<small>Ringe</small></button>
+        <button id="goRace" disabled><svg viewBox="0 0 24 24"><path d="M4 22V3q4-2 8 0t8 0v11q-4 2-8 0t-8 0"/><path fill="currentColor" stroke="none" d="M4 3h5v5H4zm5 5h5v6H9zm5-4h6v5h-6z"/></svg>Rennen<small>3 Gegner</small></button>
+      </div>
+    </div>
+    <div id="status"><div id="load" role="status">Lade Karte …</div><div id="best"></div></div>
+  </main>
+  <footer>
+    <div class="mapBar"><b>Fluggebiete <span id="count"></span></b><hr>
+      <button id="light" title="Lichtstimmung wechseln" disabled><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg><span id="lightName">Alpenglühen</span><span class="chev">›</span></button>
+    </div>
+    <div id="maps" aria-label="Fluggebiet auswählen"></div>
+    <div class="credits">EDEN &nbsp; / &nbsp; __VERSION__ &nbsp; · &nbsp; Gelände, Gebäude &amp; Luftbild © swisstopo<span id="mapCredit"></span></div>
+  </footer>
+</div>
+<dialog id="guide">
+  <button id="closeBrief" aria-label="Schliessen">×</button>
+  <h2>Flugbriefing</h2>
+  <h3 id="mapBrief"></h3><b id="goSub"></b><p id="mapInfo"></p>
+  <h3>Steuerung</h3>
+  <p>Zieh mit einem Finger oder der Maus auf dem Bild. Am Rechner gehen auch Pfeiltasten oder WASD.</p>
+  <dl>
+    <dt>← →</dt><dd>Kurve fliegen</dd><dt>↑</dt><dd>Abtauchen, ganz nach oben für den Sturzflug</dd><dt>↓</dt><dd>Hochziehen und vor dem Öffnen abfangen</dd>
+    <dt>Leertaste</dt><dd>Abspringen oder Schirm öffnen</dd>
+    <dt>C / F</dt><dd>Kamera wechseln / Fotomodus</dd><dt>P / Esc</dt><dd>Pause und Replays</dd><dt>M</dt><dd>Ton ein oder aus</dd>
+  </dl>
+  <h3>Tiefflug</h3><p>Flieg dicht an Graten, Wänden und Bäumen entlang. Je länger du tief bleibst, desto höher steigt dein Multiplikator, bis zu ×5.</p>
+  <h3>Am Schirm</h3><p>Nach unten ziehen bremst. Hältst du zu lange, reisst die Strömung ab. Drück nach oben zum Antauchen oder lenke hart ein für eine Steilspirale.</p>
+</dialog>
+<div id="photo" hidden>
+  <div id="orbit"></div>
+  <div id="filmBar" hidden>
+    <button id="play" aria-label="Wiedergabe starten oder anhalten">▶</button>
+    <input id="seek" aria-label="Flugzeit" type="range" step="0.01"><output id="timecode"></output>
+    <button id="rate" aria-label="Wiedergabetempo">1×</button>
   </div>
-  <div class="modes">
-    <button class="btn" id="go" disabled><span id="goLabel">Abspringen</span><small id="goSub">&nbsp;</small></button>
-  </div>
-  <div class="modes two">
-    <button class="btn alt" id="goRings" disabled>Parcours<small>Ringe durchfliegen</small></button>
-    <button class="btn race" id="goRace" disabled>Rennen<small>gegen 3 Gegner</small></button>
-  </div>
-  <div class="t" id="load" style="font-size:15px">Lade Karte …</div>
-  <div class="t" id="best" style="font-size:14px;opacity:.9"></div>
-  <button class="chip" id="featsBtn">🏅 Erfolge</button>
-  <div class="t" style="font-size:11px;opacity:.6">Version __VERSION__ · Gelände, Gebäude &amp; Luftbild © swisstopo<span id="mapCredit"></span></div>
+  <div class="photoBar"><button id="photoExit">Zurück</button><label>Zoom <input id="zoom" type="range" min="18" max="92" value="48"></label><button id="capture">Foto speichern</button></div>
+  <span>Zum Drehen ziehen</span>
 </div>
 
 <div id="medal"></div>
 <div id="feats" class="hidden">
-  <div class="fh"><b>🏅 ERFOLGE</b><button id="featsClose">Fertig</button></div>
+  <div class="fh"><b>ERFOLGE</b><button id="featsClose">Fertig</button></div>
   <div id="featsRank"></div>
   <div id="featsList"></div>
 </div>
 
+<button id="film" hidden>Flugfilm &#8599;&#xfe0e;</button>
 <div id="replayLabel" class="t"></div>
 <div id="pause" class="screen hidden replayScreen">
   <h1 class="t" style="font-size:38px">PAUSE</h1>
   <button class="btn" id="resume">Weiter</button>
-  <button class="btn ghost" id="restart">Neu starten</button>
+  <button class="btn ghost" id="restart">Neu starten</button><button class="btn ghost" id="back">Menü</button>
 </div>
 <div id="end" class="screen hidden replayScreen">
   <h1 class="t" id="endTitle">GELANDET!</h1>

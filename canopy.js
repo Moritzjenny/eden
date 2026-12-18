@@ -141,11 +141,15 @@ export function createCanopy(cols) {
   const ribGeo = new THREE.BufferGeometry();
   ribGeo.setAttribute('position', new THREE.BufferAttribute(rp, 3)); ribGeo.setIndex(ri);
   // the ribs inside are plain, the end ribs and the stabilisers have the colour of the end cells
-  const rc = new Float32Array(rp.length), cIn = new THREE.Color(CREAM), cEnd = [new THREE.Color(cols[0]), new THREE.Color(cols[CELLS - 1])];
-  for (let v = 0; v < rp.length / 3; v++) {
-    const r = Math.floor(v / (NS * 2)), c = r === 0 ? cEnd[0] : r === NRIB - 1 ? cEnd[1] : r >= NRIB ? cEnd[v < (NRIB * NS + NST) * 2 ? 0 : 1] : cIn;
-    rc[v * 3] = c.r; rc[v * 3 + 1] = c.g; rc[v * 3 + 2] = c.b;
+  const rc = new Float32Array(rp.length);
+  function dyeRibs(palette) {
+    const cIn = new THREE.Color(CREAM), cEnd = [new THREE.Color(palette[0]), new THREE.Color(palette[CELLS - 1])];
+    for (let v = 0; v < rp.length / 3; v++) {
+      const r = Math.floor(v / (NS * 2)), c = r === 0 ? cEnd[0] : r === NRIB - 1 ? cEnd[1] : r >= NRIB ? cEnd[v < (NRIB * NS + NST) * 2 ? 0 : 1] : cIn;
+      rc[v * 3] = c.r; rc[v * 3 + 1] = c.g; rc[v * 3 + 2] = c.b;
+    }
   }
+  dyeRibs(cols);
   ribGeo.setAttribute('color', new THREE.BufferAttribute(rc, 3));
   const ribs = new THREE.Mesh(ribGeo, nylon({ vertexColors: true }, 0.8));
   ribs.frustumCulled = false; canopy.add(ribs);
@@ -361,5 +365,12 @@ export function createCanopy(cols) {
   canopy.position.y = SHOULDER_Y;
   canopy.visible = false;
   canopy.userData.update({ t: 9, time: 0, brakeL: 0, brakeR: 0 });
+  canopy.userData.recolour = palette => {
+    skin.material.map.dispose();
+    skin.material.map = paintSkin(palette);
+    pc.children[0].material.color.set(palette[0]);
+    dyeRibs(palette);
+    ribGeo.attributes.color.needsUpdate = true;
+  };
   return canopy;
 }

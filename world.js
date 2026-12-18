@@ -280,6 +280,31 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     W.menuCam = (a, pos, look) => { W.fromExit(pos, Math.sin(a) * 6 - 3, 12, -Math.cos(a) * 4 - 9.5); W.fromExit(look, 0, -200, 420); };
     {
       const g = new THREE.Group(), wood = new THREE.MeshLambertMaterial({ color: '#9a7b55' }), steel = new THREE.MeshLambertMaterial({ color: '#59606a' });
+      // Grippy transverse planks, countersunk bolts, high-visibility edges.
+      const deckArt = document.createElement('canvas'); deckArt.width = 256; deckArt.height = 768;
+      const d = deckArt.getContext('2d');
+      d.fillStyle = '#1c2128'; d.fillRect(0,0,256,768);
+      for (let i=0; i<24; i++) {
+        const y = i*32;
+        d.fillStyle = i%3 ? '#826650' : '#967a5f'; d.fillRect(0,y,256,30);
+        for (let j=0; j<10; j++) {
+          d.fillStyle = j%2 ? '#ffffff12' : '#17120f1a';
+          d.fillRect((i*61 + j*113)%140-40, y+3*j, 164, 1);
+        }
+        for (const x of [26,230]) {
+          d.fillStyle = '#3d4045'; d.beginPath(); d.arc(x,y+15,3,0,Math.PI*2); d.fill();
+        }
+      }
+      d.fillStyle = '#e4ff4a';
+      for (const x of [5,242]) d.fillRect(x,0,9,768);
+      for (const y of [52,95]) {
+        d.beginPath(); d.moveTo(62,y); d.lineTo(128,y-34); d.lineTo(194,y);
+        d.lineTo(194,y+14); d.lineTo(128,y-20); d.lineTo(62,y+14); d.fill();
+      }
+      // The top face of the box points toward local +Z.
+      wood.color.set(0xffffff);
+      wood.map = new THREE.CanvasTexture(deckArt); wood.map.colorSpace = THREE.SRGBColorSpace; wood.map.anisotropy = 4;
+      wood.map.rotation = Math.PI; wood.map.center.set(0.5, 0.5);
       const deck = new THREE.Mesh(new THREE.BoxGeometry(1.7, 0.14, 5.4), wood); deck.position.set(0, -0.07, 0.6);
       g.add(deck);
       for (const sx of [-0.75, 0.75]) {
@@ -291,8 +316,21 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
       scene.add(g);
       // a little flag beside the board
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 3.2, 6), steel); pole.position.set(bx - fz * 1.6 - fx * 2.5, (MAP.ledge ? topY : groundH(bx - fz * 1.6 - fx * 2.5, bz + fx * 1.6 - fz * 2.5)) + 1.6, bz + fx * 1.6 - fz * 2.5);
-      const flag = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 0.7), new THREE.MeshLambertMaterial({ color: '#e0252b', side: THREE.DoubleSide }));
-      flag.geometry.translate(0.55, 0, 0); flag.position.set(0, 1.2, 0);
+      const cloth = document.createElement('canvas'); cloth.width = cloth.height = 128;
+      const ctx = cloth.getContext('2d');
+      ctx.fillStyle = '#ec132c'; ctx.fillRect(0,0,128,128);
+      ctx.fillStyle = '#fff'; ctx.fillRect(24,52,80,24); ctx.fillRect(52,24,24,80);
+      const print = new THREE.CanvasTexture(cloth); print.colorSpace = THREE.SRGBColorSpace;
+      const flag = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.9, 16, 6), new THREE.MeshLambertMaterial({ map: print, side: THREE.DoubleSide }));
+      flag.userData.wave = t => {
+        const p = flag.geometry.attributes.position;
+        for (let i = 0; i < p.count; i++) {
+          const x = p.getX(i);
+          p.setZ(i, x * (0.11*Math.sin(x*10 - t*7 + p.getY(i)) + 0.045*Math.sin(x*17 - t*13)));
+        }
+        p.needsUpdate = true; flag.geometry.computeVertexNormals();
+      };
+      flag.geometry.translate(0.45, 0, 0); flag.position.set(0, 1.2, 0);
       pole.add(flag); scene.add(pole);
       W.startFlag = flag;
     }
@@ -444,6 +482,7 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     if (W.dam) { const t = W.dam.touch, d = Math.hypot(camera.position.x - t.x, camera.position.z - t.z); t.beam.material.uniforms.uA.value = (t.off ? 0 : 0.5) * Math.min(1, Math.max(0, (d - 90) / 400)); }
     if (W.crack) { const d = Math.hypot(camera.position.x - W.crack.x, camera.position.z - W.crack.z); W.crack.beam.material.uniforms.uA.value = 0.42 * Math.min(1, Math.max(0, (d - 120) / 500)); }
     T.setTime(time);
+    if (!heli && camera.position.distanceToSquared(W.startFlag.parent.position) < 50000) W.startFlag.userData.wave(time);
     if (heli) heli.spin(dt);
     if (lifts) lifts.update(time);
   };

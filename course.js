@@ -52,7 +52,17 @@ function sample(S, t, out) {
 // list: [[x, y, z, radius, yaw], ...] in the order they are flown
 export function createRings(scene, list) {
   const group = new THREE.Group();
-  const torus = new THREE.TorusGeometry(1, 0.06, 10, 56), disc = new THREE.CircleGeometry(1, 40);
+  const torus = new THREE.TorusGeometry(1, 0.045, 12, 96), disc = new THREE.CircleGeometry(1, 40);
+  // Radial marker lights, a bright inner lip and darker joins on the
+  // outside of each gate. Colours are multiplied by the live course state.
+  const channel = [], uv = torus.attributes.uv;
+  for (let i = 0; i < uv.count; i++) {
+    const segment = Math.round(uv.getX(i) * 96);
+    const lip = 0.74 - 0.26 * Math.cos(uv.getY(i) * Math.PI * 2);
+    const energy = segment % 24 === 0 ? 2.4 : segment % 8 === 0 ? 0.16 : lip;
+    channel.push(energy,energy,energy);
+  }
+  torus.setAttribute('color', new THREE.Float32BufferAttribute(channel,3));
   // far away a ring is a few pixels: a halo that never gets smaller than a fingertip shows where the next one is
   const cv = document.createElement('canvas'); cv.width = cv.height = 128;
   const g2 = cv.getContext('2d');
@@ -62,7 +72,7 @@ export function createRings(scene, list) {
   const halo = [0, 1].map(() => { const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: haloTex, transparent: true, depthWrite: false, depthTest: false, fog: false })); s.visible = false; s.renderOrder = 20; group.add(s); return s; });
   const rings = list.map(([x, y, z, r, yaw], i) => {
     const g = new THREE.Group();
-    const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 1, 1), transparent: true, opacity: 1, depthWrite: false, fog: false });
+    const mat = new THREE.MeshBasicMaterial({ color: new THREE.Color(1, 1, 1), vertexColors: true, transparent: true, opacity: 1, depthWrite: false, fog: false });
     const ring = new THREE.Mesh(torus, mat); ring.scale.setScalar(r);
     const fill = new THREE.Mesh(disc, new THREE.MeshBasicMaterial({ color: '#ffb03a', transparent: true, opacity: 0.07, side: THREE.DoubleSide, depthWrite: false, fog: false })); fill.scale.setScalar(r);
     g.add(ring, fill); g.position.set(x, y, z); g.rotation.y = yaw; group.add(g);

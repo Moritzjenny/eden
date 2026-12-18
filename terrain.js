@@ -352,6 +352,15 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
             }
           }
           col *= 1.0 + grain * (1.0 - steep) * (1.0 - 0.75 * snow) * (1.0 - wat);
+          // Wind-carved snow and broken strata, in metres so detail is
+          // continuous across changes in terrain LOD and photo resolution.
+          vec2 rockUV = vWPos.xz * 0.00086 + vec2(0.00035,0.0016)*vWPos.y;
+          vec2 ridges = texture2D(uDetail,rockUV).rg - 0.5;
+          vec2 seams = texture2D(uDetail,rockUV*3.3 + ridges*0.034).gr - 0.5;
+          float relief = dot(ridges,vec2(0.42,0.27)) + dot(seams,vec2(0.25,0.2));
+          col *= 1.0 + relief * (0.48 + steep * 0.85) * (1.0-wat);
+          float fissure = smoothstep(0.22,0.49,-ridges.y-seams.x*0.38);
+          col = mix(col, col*vec3(0.48,0.66,0.82), snow*fissure*(0.25+steep*0.7));
           diffuseColor.rgb *= col;`)
         .replace('vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;',
           // the photo carries the light of its day already: our sun only models the relief a little, and throws the pilot's shadow
@@ -387,7 +396,21 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
             vec3 wcol = body * (uAmb + uSunK * 1.25) * (1.0 - fres) + sky * fres * 0.92 + glint;
             wcol = mix(wcol, vec3(0.86, 0.9, 0.92) * (uAmb + uSunK * 1.6), clamp(foam, 0.0, 1.0));
             outgoingLight = mix(outgoingLight, wcol, wat);
-          }`);
+          }
+          // Moving cloud shadows, a low-altitude veil and forward scattering
+          // near the sun. Leave the pilot's immediate flight line unobscured.
+          vec3 viewRay = normalize(vWPos-cameraPosition);
+          float mu = max(0.0,dot(viewRay,uSun));
+          float lowSun = 1.0-smoothstep(0.11,0.65,uSun.y);
+          vec2 drift = (vWPos.xz-uTime*vec2(7.,2.))*0.000115;
+          float shade = smoothstep(0.42,0.78,texture2D(uDetail,drift).r);
+          outgoingLight *= 1.0 - shade*0.18;
+          float veil = smoothstep(120.,4200.,dist) * (1.0-smoothstep(1000.,3950.,vWPos.y));
+          vec3 mist = mix(vec3(0.43,0.56,0.74),uSkyH,lowSun*0.50);
+          outgoingLight = mix(outgoingLight,mist,veil*(0.18+0.15*shade));
+          float scatter = smoothstep(250.,4500.,dist) * (0.026*pow(mu,4.) + 0.6*pow(mu,22.) + 1.35*pow(mu,96.));
+          outgoingLight += uSunCol * scatter * (0.13+0.6*lowSun);
+          `);
     };
     m.customProgramCacheKey = () => 'real-terrain';
     return m;
@@ -590,7 +613,7 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
   window.addEventListener('offline', () => { online = false; });
 
   const T = {
-    meta, heightAt, coarseAt, inCore, fineAt, requestAround, group, stats, tileSize, tileX, tileZ, S15, PX, CX0, CZ0, NX, NY, CN, fine,
+    noise: SH.uDetail.value, meta, heightAt, coarseAt, inCore, fineAt, requestAround, group, stats, tileSize, tileX, tileZ, S15, PX, CX0, CZ0, NX, NY, CN, fine,
     waterDist, hasWater: !!WAT,
     setSky(sunDir, sunCol, zenith, horizon) { SH.uSun.value.copy(sunDir); SH.uSunCol.value.copy(sunCol); SH.uSkyZ.value.copy(zenith); SH.uSkyH.value.copy(horizon); },
     setTime(t) { SH.uTime.value = t; },
@@ -608,6 +631,9 @@ export async function loadTerrain({ scene, renderer, base = 'data/', onProgress 
       cam.copy(camera.position);
       tanF = Math.tan(camera.fov * Math.PI / 360) / Math.tan(38 * Math.PI / 180);
       wide.fov = Math.min(150, camera.fov + 16); wide.aspect = camera.aspect; wide.near = camera.near; wide.far = camera.far; wide.updateProjectionMatrix();
+      // Include the menu's off-axis lens in the tile visibility test.
+      wide.projectionMatrix.elements[8] = camera.projectionMatrix.elements[8];
+      wide.projectionMatrix.elements[9] = camera.projectionMatrix.elements[9];
       frustum.setFromProjectionMatrix(pm.multiplyMatrices(wide.projectionMatrix, camera.matrixWorldInverse));
       buildQ = []; texQ.length = 0; pending = 0;
       const t = shownLast; shownLast = shownNow; shownNow = t; shownNow.length = 0;
