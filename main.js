@@ -1446,10 +1446,10 @@ function lookAround(dt, pose) {
   const riding = HELI && (state === 'ride' || state === 'exit');
   const active = riding || state === 'fly' || state === 'canopy' || state === 'slide';
   const x = active ? pad.input.lookX : 0, y = active ? pad.input.lookY : 0;
-  // Pan in quarter turns. Both hemispheres share the same side views.
+  // Pan in quarter turns. Mirror only the horizontal input in the rear view.
   // Unwrap only on mode changes so sweeping through the rear never crosses the nose.
   const rear = !!(active && pad.input.rear);
-  const target = rear ? 2 - x : x;
+  const target = rear ? 2 + x : x;
   if (rear !== camState.rear) {
     camState.pan += 4 * Math.round((target - camState.pan) / 4);
     camState.rear = rear;
