@@ -262,7 +262,12 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     W.menuCam = mc ? (a, pos, look) => { W.fromExit(pos, mc[0] + Math.sin(a) * 3, mc[1], mc[2]); W.fromExit(look, mc[3], mc[4], mc[5]); }
       : (a, pos, look) => { W.fromExit(pos, 14 + Math.sin(a) * 3, -13, -24); W.fromExit(look, -25, -17.5, 36); };
     W.rideCam = rc ? (pos, look) => { W.fromExit(pos, rc[0], rc[1], rc[2]); W.fromExit(look, rc[3], rc[4], rc[5]); }
-      : (pos, look) => { W.fromExit(pos, 2, 7, -27); W.fromExit(look, 2, -12, 40); };
+      : (pos, look, aspect = 1) => {
+        // Leave room for the tail rotor on portrait screens.
+        const narrow = Math.min(1.8, Math.max(0, .72 / aspect - 1));
+        W.fromExit(pos, 9 + 11 * narrow, 5.1 + 3 * narrow, -15 - 13 * narrow);
+        W.fromExit(look, -7 + 1.4 * narrow, -3.6 + 2 * narrow, 12);
+      };
     W.startFlag = new THREE.Object3D();
   } else {
     // ---------------- exit: a board over the edge ----------------

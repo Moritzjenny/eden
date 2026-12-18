@@ -104,9 +104,9 @@ export function createHeli(scene, cfg) {
 // ---------------- the helicopter (nose towards +z, left side +x, origin in the middle of the cabin) ----------------
 function heliModel() {
   const g = new THREE.Group();
-  const red = new THREE.MeshLambertMaterial({ color: '#c4161d' }), white = new THREE.MeshLambertMaterial({ color: '#efece4' });
+  const red = new THREE.MeshLambertMaterial({ color: '#e01422' }), white = new THREE.MeshLambertMaterial({ color: '#efece4' });
   const dark = new THREE.MeshLambertMaterial({ color: '#1d2026' }), steel = new THREE.MeshLambertMaterial({ color: '#70757c' });
-  const glass = new THREE.MeshPhongMaterial({ color: '#22313f', specular: '#b9cbdc', shininess: 120 });
+  const glass = new THREE.MeshPhongMaterial({ color: '#15314b', specular: '#b9cbdc', shininess: 120 });
   const add = (geo, mat, x = 0, y = 0, z = 0, shadow = true) => { const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = shadow; m.receiveShadow = shadow; g.add(m); return m; };
   const tube = (a, b, r, mat = steel) => {
     const va = new THREE.Vector3(...a), vb = new THREE.Vector3(...b), d = vb.clone().sub(va);
@@ -114,20 +114,71 @@ function heliModel() {
     m.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d.normalize());
     return m;
   };
-  const CAB = [1.0, 0.98, 2.05], CZ = 0.35;      // the cabin: an egg 2 m wide, 4.1 m long
-  const shell = (k, ...seg) => new THREE.SphereGeometry(1, 24, 16, ...seg).scale(CAB[0] * k, CAB[1] * k, CAB[2] * k);
-  add(shell(1), red, 0, 0, CZ);
-  add(shell(1.006, 0, Math.PI * 2, 1.95, 1.2), white, 0, 0, CZ, false);                                   // white belly
-  add(new THREE.SphereGeometry(1, 24, 12, 0, Math.PI * 2, 0, 1.22).rotateX(Math.PI / 2 - 0.3).scale(CAB[0] * 1.012, CAB[1] * 1.012, CAB[2] * 1.012), glass, 0, 0, CZ, false);   // the bubble
-  add(shell(1.014, Math.PI - 0.42, 0.95, 0.82, 1.3), dark, 0, 0, CZ, false);                             // the open door on the left
-  add(shell(1.014, -0.34, 0.62, 0.82, 0.72), glass, 0, 0, CZ, false);                                    // window on the right
-  add(new THREE.SphereGeometry(1, 16, 10).scale(0.6, 0.42, 1.5), red, 0, 0.86, -0.5);                    // engine cowling
-  add(new THREE.CylinderGeometry(0.12, 0.3, 4.9, 10).rotateX(-Math.PI / 2), white, 0, 0.45, -3.7);       // tail boom
-  add(new THREE.BoxGeometry(0.07, 1.25, 0.62), red, 0, 0.98, -6.0).rotation.x = -0.4;                     // fin
-  add(new THREE.BoxGeometry(0.07, 0.65, 0.55), red, 0, 0.1, -5.85).rotation.x = 0.35;
-  add(new THREE.BoxGeometry(2.0, 0.06, 0.42), red, 0, 0.5, -4.9);                                        // stabiliser
-  add(new THREE.CylinderGeometry(0.08, 0.11, 0.6, 8), steel, 0, 1.45, -0.2);                             // mast
-  add(new THREE.CylinderGeometry(0.2, 0.2, 0.14, 10), dark, 0, 1.78, -0.2);
+  // Rounded cabin sections [z, half-width, half-height, centre height].
+  // Split the skin at the glazing and paint boundaries to avoid z-fighting.
+  const body = [
+    [-5.62,.105,.13,.59],[-5.18,.125,.14,.57],[-4.98,.14,.15,.55],[-3.3,.23,.22,.41],
+    [-2.3,.39,.37,.29],[-1.67,.68,.63,.11],[-1.15,.91,.85,.04],[-.72,1,.94,0],
+    [-.64,1.01,.95,0],[.66,1.01,.96,0],[.74,1,.96,0],[1.42,.96,.92,-.03],
+    [1.52,.94,.89,-.05],[1.96,.8,.72,-.14],[2.34,.54,.44,-.26],[2.52,.28,.22,-.33],[2.57,0,0,-.36]
+  ];
+  const N = 48, pos = [], batches = new Map();
+  const power = n => Math.sign(n) * Math.abs(n) ** .72;
+  body.forEach(([z,w,h,y]) => {
+    for (let i = 0; i < N; i++) {
+      const a = i * Math.PI * 2 / N;
+      pos.push(w * power(Math.cos(a)), y + h * power(Math.sin(a)), z);
+    }
+  });
+  for (let j = 0; j < body.length - 1; j++) for (let i = 0; i < N; i++) {
+    const k = i < 12 ? i : i < 36 ? 23 - i : i - 48;
+    const left = i < 12 || i >= 36;
+    let mat = j < 3 ? (j === 1 ? white : red) : k < -6 ? dark : k < -3 ? white : red;
+    if (j === 8 && left && k >= -5 && k < 6) mat = dark;
+    else if ((j === 8 || j === 10 || j >= 12 && j <= 14) && k >= -2 && k < (j >= 12 ? 11 : 6)) mat = glass;
+    if (!batches.has(mat)) batches.set(mat, []);
+    const a = j*N+i, b = j*N+(i+1)%N;
+    batches.get(mat).push(a,b,a+N,b,b+N,a+N);
+  }
+  const skin = new THREE.BufferGeometry();
+  skin.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  const triangles = [];
+  for (const indices of batches.values()) {
+    skin.addGroup(triangles.length, indices.length, skin.groups.length);
+    triangles.push(...indices);
+  }
+  skin.setIndex(triangles); skin.computeVertexNormals();
+  add(skin, [...batches.keys()]);
+  const box = (w,h,d,mat,x,y,z) => add(new THREE.BoxGeometry(w,h,d), mat,x,y,z);
+  const lamp = color => new THREE.MeshBasicMaterial({color});
+  const yellow = lamp('#ffd041');
+  const ring = (r,t,mat,x,y,z) => add(new THREE.TorusGeometry(r,t,8,40).rotateY(Math.PI/2),mat,x,y,z);
+  // Twin turbine pods, exhaust rims, navigation lamps and skid treads.
+  for (const s of [-1,1]) {
+    const x = .39*s;
+    add(new THREE.SphereGeometry(1,20,12).scale(.37,.39,1.24),red,x,.92,-.53);
+    add(new THREE.CylinderGeometry(.19,.23,.75,16).rotateX(Math.PI/2),steel,x,1,-1.57);
+    add(new THREE.CircleGeometry(.16,16).rotateY(Math.PI),dark,x,1,-1.95);
+    for (let j=0;j<5;j++) box(.05,.22,.05,dark,s*.743,.96,-.75+.1*j).rotation.x = -.24;
+    box(.13,.055,1.23,dark,1.12*s,-1.46,.28);
+    box(.06,.046,.24,steel,1.014*s,-.35,.92);
+    box(1.12,.07,.44,white,.62*s,.51,-4.68);
+    box(.075,.37,.47,red,1.16*s,.58,-4.68).rotation.x = -.35;
+    add(new THREE.SphereGeometry(.065,8,6),lamp(s>0?'#ff2029':'#27ff9d'),1.16*s,.64,-4.9,false);
+  }
+  // Ducted tail rotor, swept fin and Swiss markings.
+  ring(.7,.14,red,0,.63,-6.16);
+  ring(.573,.039,dark,0,.63,-6.16);
+  box(.15,1.15,.77,red,0,1.71,-6.34).rotation.x = -.32;
+  box(.16,.12,.78,white,0,2.24,-6.52).rotation.x = -.32;
+  box(.168,.16,.52,white,0,1.76,-6.36);
+  box(.16,.52,.16,white,0,1.76,-6.36);
+  box(.12,.53,.53,dark,0,-.28,-6.03).rotation.x = -.32;
+  add(new THREE.SphereGeometry(.075,10,8),lamp('#ff2820'),0,2.34,-6.66,false);
+  tube([0,.65,-6.16],[0,.65,-5.5],.04,dark);
+  tube([0,.65,-6.16],[0,1.23,-6.16],.04,dark);
+  add(new THREE.CylinderGeometry(.08,.11,.6,12),steel,0,1.45,-.2);
+  add(new THREE.CylinderGeometry(.24,.24,.14,16),dark,0,1.78,-.2);
   for (const sx of [-1, 1]) {
     tube([sx * 1.12, -1.52, -1.5], [sx * 1.12, -1.52, 2.0], 0.05);                                       // skids, turned up at the front
     tube([sx * 1.12, -1.52, 2.0], [sx * 1.12, -1.3, 2.45], 0.05);
@@ -136,11 +187,23 @@ function heliModel() {
   const blade = new THREE.MeshBasicMaterial({ color: '#15171a', transparent: true, opacity: 0.55, depthWrite: false });
   const haze = new THREE.MeshBasicMaterial({ color: '#15171a', transparent: true, opacity: 0.09, depthWrite: false, side: THREE.DoubleSide });
   const rotor = new THREE.Group(); rotor.position.set(0, 1.86, -0.2);
-  for (let k = 0; k < 3; k++) { const b = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.035, 5.25).translate(0, 0, 2.75), blade); b.rotation.y = k * Math.PI * 2 / 3; rotor.add(b); }
-  rotor.add(new THREE.Mesh(new THREE.CircleGeometry(5.4, 40).rotateX(-Math.PI / 2), haze));
+  for (let k = 0; k < 4; k++) {
+    const arm = new THREE.Group();
+    arm.rotation.y = k * Math.PI / 2;
+    arm.add(new THREE.Mesh(new THREE.BoxGeometry(.21,.035,5).translate(0,0,2.65),blade));
+    arm.add(new THREE.Mesh(new THREE.BoxGeometry(.21,.036,.24).translate(0,0,5.27),yellow));
+    rotor.add(arm);
+  }
+  rotor.add(new THREE.Mesh(new THREE.CircleGeometry(5.4,64).rotateX(-Math.PI/2), haze));
   g.add(rotor);
-  const tail = new THREE.Group(); tail.position.set(-0.2, 0.8, -6.1);
-  tail.add(new THREE.Mesh(new THREE.BoxGeometry(0.03, 1.8, 0.14), blade), new THREE.Mesh(new THREE.CircleGeometry(0.9, 20).rotateY(Math.PI / 2), haze));
+  const tail = new THREE.Group(); tail.position.set(0,.63,-6.16);
+  tail.add(new THREE.Mesh(new THREE.CylinderGeometry(.13,.13,.28,16).rotateZ(Math.PI/2),steel));
+  for (let i=0;i<5;i++) {
+    const fan = new THREE.Mesh(new THREE.BoxGeometry(.04,1.09,.074),blade);
+    fan.rotation.x = Math.PI*i/5;
+    tail.add(fan);
+  }
+  tail.add(new THREE.Mesh(new THREE.CircleGeometry(.55,32).rotateY(Math.PI/2), haze));
   g.add(tail);
   g.scale.setScalar(SIZE);
   return { g, seat: new THREE.Vector3(1.12, -1.46, 0.35), side: 1, spin(dt) { rotor.rotation.y += dt * 31; tail.rotation.x += dt * 47; } };      // (the pilot on the left skid, below the open door)

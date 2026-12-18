@@ -1017,7 +1017,23 @@ function canopyStep(dt, inp) {
 // what happened under the canopy, for the replay
 function canopyEvent(label) { if (!CAN_EV.some(e => e.label === label)) CAN_EV.push({ t: P.flightT, label }); }
 
+// Interpolate only the displayed pose. Physics, scoring and replays keep the
+// exact fixed-step samples, including at refresh rates above 60 Hz.
+const TICK = 1 / 60;
+const previous = { pos: new THREE.Vector3() }, display = { pos: new THREE.Vector3() };
+function flightSample() {
+  if (previous.state !== state || (state !== 'fly' && state !== 'canopy' && state !== 'slide')) return P;
+  const t = clamp(physicsDebt / TICK, 0, 1);
+  display.pos.lerpVectors(previous.pos, P.pos, t);
+  display.h = previous.h + wrapAngle(P.h - previous.h) * t;
+  display.bank = lerp(previous.bank, P.bank, t);
+  display.gamma = lerp(previous.gamma, P.gamma, t);
+  return display;
+}
 function step(dt) {
+  previous.state = state;
+  previous.pos.copy(P.pos);
+  previous.h = P.h; previous.bank = P.bank; previous.gamma = P.gamma;
   stateT += dt;
   if (P.dynamic && (state === 'fly' || state === 'canopy')) {
     airAt(wind, MAP_ID, sky, P.pos.x, P.pos.y, P.pos.z, P.flightT, groundOrWater);
@@ -1334,7 +1350,7 @@ function hangPose(a, settle, landed, yaw = 0) {
 }
 const _live = {};
 let stepping = 0;          // tests step the flight by hand: the spray follows those steps
-function updateFlierVisual(dt) {
+function updateFlierVisual(dt, pose = P) {
   if (state !== 'fly') spray.release();
   if (state === 'crashed' && flier.ragdoll.sim.active) {
     flier.ragdoll.apply(undefined, time);
@@ -1347,24 +1363,24 @@ function updateFlierVisual(dt) {
     }
     return;
   }
-  rig.position.copy(P.pos);
-  rig.rotation.y = P.h;
+  rig.position.copy(pose.pos);
+  rig.rotation.y = pose.h;
   // on the skid the pilot leans with the machine, looking out of its side; letting go he turns into the wind
   if (HELI && (state === 'menu' || state === 'ride' || state === 'exit')) HELI.seat(rig, state === 'exit' ? 1 - smooth(0, 0.4, stateT) : 1);
   pivot.rotation.order = 'YXZ';
   if (state === 'fly' || state === 'slide') {
     const sliding = state === 'slide';
-    const pitch = sliding ? 0.05 : P.gamma + P.aoa;
+    const pitch = sliding ? 0.05 : pose.gamma + P.aoa;
     pivot.rotation.x = lerp(pivot.rotation.x, -pitch, Math.min(1, dt * 8));
-    pivot.rotation.z = lerp(pivot.rotation.z, sliding ? Math.sin(time * 9) * 0.05 : P.bank, Math.min(1, dt * 8));
+    pivot.rotation.z = lerp(pivot.rotation.z, sliding ? Math.sin(time * 9) * 0.05 : pose.bank, Math.min(1, dt * 8));
     pivot.position.y = lerp(pivot.position.y, sliding ? 0.35 : 0, Math.min(1, dt * 3));
     const p = P.pin || 0, fl = sliding ? 0 : P.flail, sweep = sliding ? -0.7 : flySweep(p, fl);
     P.sweep = lerp(P.sweep ?? sweep, sweep, Math.min(1, dt * 7));
-    flyPose(p, P.bank, P.steer, fl, P.V, sliding, P.sweep, sliding ? 0 : P.wt, P.wk);
-    if (!sliding && dipFoot(P.pos.x, P.pos.y, P.pos.z, P.h, P.wt, P.wk) && P.wd > 0) spray.touch(FOOT.x, FOOT.y, FOOT.z, P.vel.x, P.vel.z, P.wd, window.__pause ? stepping : dt); else spray.release();
+    flyPose(p, pose.bank, P.steer, fl, P.V, sliding, P.sweep, sliding ? 0 : P.wt, P.wk);
+    if (!sliding && dipFoot(pose.pos.x, pose.pos.y, pose.pos.z, pose.h, P.wt, P.wk) && P.wd > 0) spray.touch(FOOT.x, FOOT.y, FOOT.z, P.vel.x, P.vel.z, P.wd, window.__pause ? stepping : dt); else spray.release();
   } else if (state === 'canopy' || state === 'landed') {
     if (state === 'landed') { P.settle = Math.min(1, P.settle + dt * 0.7); SW.bz = lerp(SW.bz, 0, Math.min(1, dt * 4)); }
-    hangPose(Object.assign(_live, { c: P.canopyT, br: P.brake, fr: P.front, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz, b: P.bank, cs: P.cs, so: P.cst ? 0 : P.sto }), P.settle, state === 'landed');
+    hangPose(Object.assign(_live, { c: P.canopyT, br: P.brake, fr: P.front, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz, b: pose.bank, cs: P.cs, so: P.cst ? 0 : P.sto }), P.settle, state === 'landed');
   } else {
     flier.pose(0, 0, 0, 0, true, time, state === 'exit' ? Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) : 0);   // knees bend for the push-off
   }
@@ -1374,11 +1390,23 @@ function updateFlierVisual(dt) {
 const camState = { pos: new THREE.Vector3(), look: new THREE.Vector3(), init: false, fov: 75, roll: 0 };
 const _v = new THREE.Vector3(), _w = new THREE.Vector3();
 let camOverride = null;
-function updateCamera(dt) {
+// Exponential damping for a moving target, integrated over the frame.
+// This avoids the change in follow distance when frame times alternate.
+function followCamera(value, target, last, rate, dt) {
+  const x = dt * rate, blend = -Math.expm1(-x);
+  value.lerp(target, blend);
+  if (x > 0 && camState.init && camState.mode === state) {
+    last.sub(target);
+    value.addScaledVector(last, blend / x - Math.exp(-x));
+  }
+  last.copy(target);
+}
+const lastWant = new THREE.Vector3(), lastLook = new THREE.Vector3();
+function updateCamera(dt, pose = P) {
   if (camOverride) { camera.position.set(...camOverride[0]); camera.lookAt(...camOverride[1]); camera.fov = 60; camera.updateProjectionMatrix(); camera.userData.sky.position.copy(camera.position); return; }
   let want, look, k = 5, kl = 0;
   if (HELI && (state === 'ride' || state === 'exit')) {
-    W.rideCam(_v, _w); want = _v; look = _w;
+    W.rideCam(_v, _w, camera.aspect); want = _v; look = _w;
     k = 16;
   } else if (state === 'exit') {
     // Push the camera forward from over the pilot's shoulder at takeoff.
@@ -1388,46 +1416,47 @@ function updateCamera(dt) {
     k = 3;
   } else if (state === 'fly' || state === 'slide') {
     // camera rides close behind the flier: only its direction is smoothed, so the flier never runs away
-    if (camState.h === undefined) { camState.h = P.h; camState.g = P.gamma; }
-    camState.h += wrapAngle(P.h - camState.h) * (1 - Math.exp(-dt * 4));
-    camState.g = lerp(camState.g, Math.max(P.gamma, -1.3), 1 - Math.exp(-dt * 4));
+    if (camState.h === undefined) { camState.h = pose.h; camState.g = pose.gamma; }
+    camState.h += wrapAngle(pose.h - camState.h) * (1 - Math.exp(-dt * 4));
+    camState.g = lerp(camState.g, Math.max(pose.gamma, -1.3), 1 - Math.exp(-dt * 4));
     const ch = Math.cos(camState.g);
     const dx = Math.sin(camState.h) * ch, dy = Math.sin(camState.g), dz = Math.cos(camState.h) * ch;
     const back = closeCam ? 3.15 + P.V * 0.005 : 4.6 + P.V * 0.012;
-    want = _v.set(P.pos.x - dx * back, P.pos.y - dy * back + (closeCam ? 1.05 : 2.0), P.pos.z - dz * back);
-    look = _w.set(P.pos.x + dx * 16, P.pos.y + dy * 16 - 0.6, P.pos.z + dz * 16);
+    want = _v.set(pose.pos.x - dx * back, pose.pos.y - dy * back + (closeCam ? 1.05 : 2.0), pose.pos.z - dz * back);
+    look = _w.set(pose.pos.x + dx * 16, pose.pos.y + dy * 16 - 0.6, pose.pos.z + dz * 16);
     k = 16;
   } else if (state === 'canopy') {
     // while the wing opens the camera stands off to the side, then it settles behind the pilot.
     // In a spiral it does not let itself be whipped round with him: it hangs back over the axis of the helix and watches him go
     // round his wing. In a full stall it drops down and to the side, so that he is seen hanging under the slack cloth.
     const sp = smooth(1.0, 1.35, Math.abs(P.cb));
-    P.camH = P.camH === undefined ? P.h : P.camH + wrapAngle(P.h - P.camH) * (1 - Math.exp(-dt * lerp(14, 0.4, sp)));
+    P.camH = P.camH === undefined ? pose.h : P.camH + wrapAngle(pose.h - P.camH) * (1 - Math.exp(-dt * lerp(14, 0.4, sp)));
     const R = sp * Math.sign(P.omega) * Math.min(8, Math.hypot(P.vel.x, P.vel.z) / Math.max(0.8, Math.abs(P.omega)));
-    const bx = P.pos.x - Math.cos(P.h) * R, bz = P.pos.z + Math.sin(P.h) * R;          // the pilot, or the middle of his circle
+    const bx = pose.pos.x - Math.cos(pose.h) * R, bz = pose.pos.z + Math.sin(pose.h) * R;          // the pilot, or the middle of his circle
     const fx = Math.sin(P.camH), fz = Math.cos(P.camH), side = (1 - smooth(1.4, 3.6, P.canopyT)) * 9 + 9 * P.cs;
     // Frame both the wing and the pilot. Ease back during a spiral or collapse.
     const close = closeCam ? smooth(1.2, 3.6, P.canopyT) * (1 - sp) * (1 - P.cs) : 0;
     const back = 20 + 8 * sp - 3 * P.cs - close * (camera.aspect < 0.8 ? 3 : 7);
     const ahead = (20 - 12 * close) * (1 - sp) * (1 - P.cs);
-    want = _v.set(bx - fx * back + fz * side, P.pos.y + 6 + 3 * sp - 6 * P.cs + close, bz - fz * back - fx * side);
-    look = _w.set(bx + fx * ahead, P.pos.y - 5 + 3 * sp + 9 * P.cs + 7 * close, bz + fz * ahead);
+    want = _v.set(bx - fx * back + fz * side, pose.pos.y + 6 + 3 * sp - 6 * P.cs + close, bz - fz * back - fx * side);
+    look = _w.set(bx + fx * ahead, pose.pos.y - 5 + 3 * sp + 9 * P.cs + 7 * close, bz + fz * ahead);
     k = 3;
   } else if (state === 'crashed') {
     // stays on the tumbling pilot, from behind the line he came in on, drifting round
     const a = P.crashH + Math.PI + 0.45 + stateT * 0.2;
-    want = _v.set(P.pos.x + Math.sin(a) * 9, P.pos.y + 3.6, P.pos.z + Math.cos(a) * 9);
-    look = _w.set(P.pos.x, P.pos.y + 0.5, P.pos.z);
+    want = _v.set(pose.pos.x + Math.sin(a) * 9, pose.pos.y + 3.6, pose.pos.z + Math.cos(a) * 9);
+    look = _w.set(pose.pos.x, pose.pos.y + 0.5, pose.pos.z);
     k = 4.5; kl = 10;
   } else {
     const a = time * 0.3;
-    want = _v.set(P.pos.x + Math.sin(a) * 14, P.pos.y + 6, P.pos.z + Math.cos(a) * 14);
-    look = _w.set(P.pos.x, P.pos.y + 1.5, P.pos.z);
+    want = _v.set(pose.pos.x + Math.sin(a) * 14, pose.pos.y + 6, pose.pos.z + Math.cos(a) * 14);
+    look = _w.set(pose.pos.x, pose.pos.y + 1.5, pose.pos.z);
     k = 2;
   }
-  if (!camState.init) { camState.pos.copy(want); camState.look.copy(look); camState.init = true; }
-  camState.pos.lerp(want, 1 - Math.exp(-dt * k));
-  camState.look.lerp(look, 1 - Math.exp(-dt * (kl || k * 1.5)));
+  if (!camState.init) { camState.pos.copy(want); camState.look.copy(look); }
+  followCamera(camState.pos, want, lastWant, k, dt);
+  followCamera(camState.look, look, lastLook, kl || k * 1.5, dt);
+  camState.init = true; camState.mode = state;
   const gmin = groundOrWater(camState.pos.x, camState.pos.z) + 1.5;
   if (camState.pos.y < gmin) camState.pos.y = gmin;
   camera.position.copy(camState.pos);
@@ -1436,7 +1465,7 @@ function updateCamera(dt) {
     let need = 0;
     for (let k2 = 1; k2 < 8; k2++) {
       const t = k2 / 8;
-      const x = lerp(camera.position.x, P.pos.x, t), z = lerp(camera.position.z, P.pos.z, t), y = lerp(camera.position.y, P.pos.y, t);
+      const x = lerp(camera.position.x, pose.pos.x, t), z = lerp(camera.position.z, pose.pos.z, t), y = lerp(camera.position.y, pose.pos.y, t);
       const block = groundOrWater(x, z) + 1.2 - y;
       if (block > 0) need = Math.max(need, block / (1 - t));
     }
@@ -1448,7 +1477,7 @@ function updateCamera(dt) {
     shake = Math.max(0, shake - dt * 1.5);
   }
   camera.lookAt(camState.look);
-  camState.roll = lerp(camState.roll, state === 'fly' ? P.bank * (closeCam ? 0.48 : 0.22) : 0, Math.min(1, dt * 4));
+  camState.roll = lerp(camState.roll, state === 'fly' ? pose.bank * (closeCam ? 0.48 : 0.22) : 0, Math.min(1, dt * 4));
   camera.rotateZ(-camState.roll);
   const base = camera.userData.base;
   const fov = state === 'fly' ? base + (closeCam ? 9 : 0) + clamp((P.V - 40) / 40, 0, 1) * 10 : base;
@@ -2009,14 +2038,17 @@ function frame(now) {
   if (!window.__pause && !paused) {
     // Fixed simulation ticks keep trajectories, collision tests, race times and
     // recordings independent of the display refresh rate. Bound catch-up.
-    const tick = 1 / 60;
     physicsDebt += dt;
-    while (physicsDebt + 1e-10 >= tick) { physicsDebt -= tick; step(tick); }
+    while (physicsDebt + 1e-10 >= TICK) { physicsDebt -= TICK; step(TICK); }
   }
   if (replay.active) replayUpdate(DEBUG && window.__replayHold ? 0 : dt);
   else if (state === 'menu' && !camOverride) {
     panorama(MAP_ID, camera, flier, groundH, reduced.matches ? 0 : time);
-  } else if (!paused) { updateFlierVisual(dt); updateCamera(dt); }
+  } else if (!paused) {
+    const pose = flightSample();
+    updateFlierVisual(dt, pose);
+    updateCamera(dt, pose);
+  }
   if (state !== 'menu' && !paused && !P.ended) updateHud(dt);
   if (MODE === 'rings' && RINGS) RINGS.update(dt, time, camera);
   if (MODE === 'race' && RIVALS) RIVALS.update(replay.active ? replay.t : state === 'menu' || state === 'ride' || state === 'exit' ? 0 : RS.t, time, camera, state === 'exit' ? Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) : 0);
@@ -2067,7 +2099,7 @@ function frame(now) {
 
   camera.userData.sky.position.copy(camera.position);
   camera.userData.sky.material.uniforms.uTime.value = time;
-  _proj.copy(replay.active ? replay.pos : P.pos).project(camera);
+  _proj.copy(replay.active ? replay.pos : rig.position).project(camera);
   const blur = !reduced.matches && state === 'fly' && !camOverride ? clamp((P.V * 3.6 - 120) / 160, 0, 1) * (0.55 + 0.45 * clamp((30 - (P.pos.y - groundOrWater(P.pos.x, P.pos.z))) / 25, 0, 1)) : 0;
   post.render(scene, camera, { blur: replay.active ? replay.blur : blur, time, center: _ctr.set(_proj.x * 0.5 + 0.5, _proj.y * 0.5 + 0.5), exposure: 1.0 });
   if (!$('menu').classList.contains('ready')) $('menu').classList.add('ready');
