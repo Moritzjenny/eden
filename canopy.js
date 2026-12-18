@@ -34,7 +34,7 @@ const pill = x => 1 - x * x * x * x;     // the skins bulge between the ribs, le
 // ---------- cloth ----------
 // zero-porosity nylon: a little sheen, and the sun shines through it, so the side turned away from the sun glows.
 // inner: how dark the inside of a cell is (seen through the open nose)
-export function nylon(params, inner = 0.5) {
+export function nylon(params, inner = 0.5, skylight = 0) {
   const m = new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0, side: THREE.DoubleSide, ...params });
   m.onBeforeCompile = sh => {
     sh.fragmentShader = sh.fragmentShader
@@ -44,9 +44,11 @@ export function nylon(params, inner = 0.5) {
       { float through = max(0.0, dot(-normal, directionalLights[0].direction));
         outgoingLight += diffuseColor.rgb * directionalLights[0].color * RECIPROCAL_PI * through * 0.6; }
       #endif
+      // Light from the whole sky transmitted through the fabric in shadow.
+      outgoingLight += diffuseColor.rgb * ${skylight.toFixed(2)};
       #include <opaque_fragment>`);
   };
-  m.customProgramCacheKey = () => 'nylon' + inner;
+  m.customProgramCacheKey = () => 'nylon' + inner + ':' + skylight;
   return m;
 }
 // the print: u across the span; v = chord / 2 on the top skin (nose at 0), 1 - chord / 2 on the bottom skin
@@ -54,13 +56,59 @@ function paintSkin(cols) {
   const W = 1024, Hh = 512, c = document.createElement('canvas'); c.width = W; c.height = Hh;
   const g = c.getContext('2d'), y = v => (1 - v) * Hh, band = (v0, v1) => g.fillRect(0, y(v1), W, y(v0) - y(v1));
   for (let i = 0; i < CELLS; i++) { g.fillStyle = cols[i]; g.fillRect(Math.floor(i / CELLS * W), 0, Math.ceil(W / CELLS) + 1, Hh); }
-  // nose band with a pinstripe, on both skins; a stripe before the tail on the top skin
-  g.fillStyle = NAVY; band(0, 0.075); band(0.93, 1); band(0.43, 0.445);
-  g.fillStyle = CREAM; band(0.075, 0.083); band(0.922, 0.93);
-  // name across the middle cells of the bottom skin, to be read from behind and below (as the camera follows)
-  g.save(); g.translate(W / 2, y(0.74)); g.rotate(Math.PI); g.fillStyle = NAVY; g.globalAlpha = 0.92;
-  g.font = 'italic 900 118px "Helvetica Neue", Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.fillText('EDEN', 0, 0); g.restore();
+  // Artwork on each side, in half-span coordinates. The coloured panels
+  // continue over the trailing edge. Leave the Original kit's stripes intact.
+  const accent = cols[2], ink = '#0b1a2c', pearl = '#f7fbff';
+  if (cols[1] === accent) {
+    const panel = (fill, points) => {
+      g.fillStyle = fill; g.beginPath();
+      for (const [x, z] of points) g.lineTo(x, z);
+      g.closePath(); g.fill();
+    };
+    for (const top of [false, true]) {
+      g.save();
+      g.translate(W/2, top ? Hh : 0); g.scale(1, top ? -1 : 1);
+      g.fillStyle = ink; g.fillRect(-512, 0, 1024, 256);
+      for (const side of [1, -1]) {
+        g.save(); g.scale(side, 1);
+        panel(accent, [[85,0],[452,0],[339,256],[230,256]]);
+        panel(pearl, [[427,0],[468,0],[356,256],[315,256]]);
+        panel(ink, [[378,0],[410,0],[298,256],[282,256]]);
+        panel(ink, [[180,0],[221,0],[276,203]]);
+        panel(accent, [[495,0],[512,0],[512,256],[481,256]]);
+        panel(pearl, [[145,0],[170,0],[207,65]]);
+        // Contrasting stripes at the tip and on the folded hem.
+        g.fillStyle = pearl; g.fillRect(471,0,4,256);
+        g.fillStyle = accent; g.fillRect(0,238,512,9);
+        g.fillStyle = ink; g.fillRect(0,247,512,9);
+        g.fillStyle = '#e32236'; g.fillRect(397,119,56,68);
+        g.fillStyle = '#fff'; g.fillRect(406,146,38,14); g.fillRect(419,130,12,46);
+        g.restore();
+      }
+      g.restore();
+    }
+    // Top-skin insignia, seen from above and behind.
+    g.save(); g.translate(W/2, 378); g.scale(-4, 4); g.translate(-29,-17);
+    g.fillStyle = pearl;
+    g.fill(new Path2D('M0 2h19l10 10L39 2h19L41 16h-6l-6 7-6-7h-6zm13 16h9l7 8 7-8h9L29 34zM24 2h10l-5 6z'));
+    g.restore();
+    // Use vector lettering so every browser prints the same wing.
+    g.save(); g.translate(W/2, 134); g.rotate(Math.PI);
+    g.transform(1, 0, -.17, 1.28, 0, 0); g.translate(-143, -51);
+    g.fillStyle = pearl;
+    const E = new Path2D('M0 0H60V21H24V39H54V60H24V81H60V102H0Z');
+    g.fill(E);
+    g.fill(new Path2D('M69 0H111Q136 0 136 24V78Q136 102 111 102H69ZM93 21V81H104Q112 81 112 72V30Q112 21 104 21Z'), 'evenodd');
+    g.translate(146, 0); g.fill(E);
+    g.fill(new Path2D('M69 102V0H92L116 54V0H139V102H116L92 49V102Z'));
+    g.restore();
+  } else {
+    g.fillStyle = NAVY; band(0, 0.075); band(0.93, 1); band(0.43, 0.445);
+    g.fillStyle = CREAM; band(0.075, 0.083); band(0.922, 0.93);
+    g.save(); g.translate(W / 2, y(0.74)); g.rotate(Math.PI); g.fillStyle = NAVY;
+    g.font = 'italic 900 118px "Helvetica Neue", Arial, sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText('EDEN', 0, 0); g.restore();
+  }
   // seams: the ribs with lines pull the cloth in (dark, wide), the ribs between only show as a thin seam
   for (let r = 0; r <= CELLS * 2; r++) {
     const x = r / (CELLS * 2) * W, loaded = r % 2 === 0;
@@ -68,6 +116,18 @@ function paintSkin(cols) {
     sh.addColorStop(0, 'rgba(0,0,0,0)'); sh.addColorStop(0.5, `rgba(0,0,0,${loaded ? 0.26 : 0.12})`); sh.addColorStop(1, 'rgba(0,0,0,0)');
     g.fillStyle = sh; g.fillRect(x - 22, 0, 44, Hh);
     g.fillStyle = `rgba(10,12,20,${loaded ? 0.5 : 0.28})`; g.fillRect(x - (loaded ? 1.5 : 1), 0, loaded ? 3 : 2, Hh);
+  }
+  // Soft cavities between inflated half-cells plus double rows of stitching.
+  const cellW = W / (CELLS * 2);
+  for (let i = 0; i < CELLS * 2; i++) {
+    const x = cellW * i, shade = g.createLinearGradient(x, 0, x + cellW, 0);
+    shade.addColorStop(0, '#050a2460'); shade.addColorStop(.32, '#ffffff16');
+    shade.addColorStop(.68, '#ffffff04'); shade.addColorStop(1, '#050a243f');
+    g.fillStyle = shade; g.fillRect(x, 0, cellW, Hh);
+    g.fillStyle = '#ffffff50';
+    for (let j = 0; j < Hh; j += 6) {
+      g.fillRect(x + 2, j, 1, 3); g.fillRect(x + cellW - 3, j, 1, 3);
+    }
   }
   // reinforcing tapes across the bottom skin where the line rows sit, the tabs of the lines, the tape round the tail
   for (const xc of ROWS) {
@@ -129,7 +189,7 @@ export function createCanopy(cols) {
   skinGeo.setAttribute('position', new THREE.BufferAttribute(sp, 3));
   skinGeo.setAttribute('uv', new THREE.BufferAttribute(suv, 2));
   skinGeo.setIndex(si);
-  const skin = new THREE.Mesh(skinGeo, nylon({ map: paintSkin(cols), bumpMap: paintBump(), bumpScale: 1.4 }, 0.42));
+  const skin = new THREE.Mesh(skinGeo, nylon({ map: paintSkin(cols), bumpMap: paintBump(), bumpScale: 0.55, roughness: 0.51 }, 0.42, 0.2));
   skin.castShadow = true; skin.frustumCulled = false; canopy.add(skin);
 
   // ----- ribs (fifteen: with and without lines) and the two stabilisers
@@ -158,7 +218,7 @@ export function createCanopy(cols) {
   const MAXSEG = 80, lp = new Float32Array(MAXSEG * 6), lc = new Float32Array(MAXSEG * 6);
   const lineGeo = new THREE.BufferGeometry();
   lineGeo.setAttribute('position', new THREE.BufferAttribute(lp, 3)); lineGeo.setAttribute('color', new THREE.BufferAttribute(lc, 3));
-  const lines = new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ vertexColors: true }));
+  const lines = new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: .74, depthWrite: false }));
   lines.frustumCulled = false; canopy.add(lines);
   const LINE = new THREE.Color('#ece8dc'), BRAKE = new THREE.Color('#ff7a1a'), BRIDLE = new THREE.Color('#20232b');
   let nl = 0;
@@ -186,7 +246,21 @@ export function createCanopy(cols) {
 
   // ----- pilot chute (cloth on top, mesh underneath, a handle on its crown) and the bag the wing was packed in
   const pc = new THREE.Group();
-  pc.add(new THREE.Mesh(new THREE.SphereGeometry(0.56, 16, 6, 0, Math.PI * 2, 0, Math.PI * 0.5).scale(1, 0.55, 1), nylon({ color: cols[0] }, 0.6)));
+  const dome = new THREE.SphereGeometry(.56, 32, 8, 0, 2*Math.PI, 0, Math.PI/2).scale(1, .6, 1).toNonIndexed();
+  const gores = new THREE.BufferAttribute(new Float32Array(dome.attributes.position.count * 3), 3);
+  dome.setAttribute('color', gores);
+  function dyePilotChute(palette) {
+    const uv = dome.attributes.uv;
+    const shades = [palette[0], CREAM, palette[2], CREAM].map(hex => new THREE.Color(hex));
+    for (let i = 0; i < uv.count; i += 3) {
+      const u = (uv.getX(i) + uv.getX(i+1) + uv.getX(i+2)) / 3;
+      const colour = shades[Math.floor(u * 8) % 4];
+      for (let j = i; j < i + 3; j++) gores.setXYZ(j, colour.r, colour.g, colour.b);
+    }
+    gores.needsUpdate = true;
+  }
+  dyePilotChute(cols);
+  pc.add(new THREE.Mesh(dome, nylon({ vertexColors: true }, .65, .12)));
   pc.add(new THREE.Mesh(new THREE.ConeGeometry(0.56, 0.7, 16, 1, true).rotateX(Math.PI).translate(0, -0.35, 0), new THREE.MeshStandardMaterial({ color: '#2a2d36', roughness: 0.9, side: THREE.DoubleSide, transparent: true, opacity: 0.7 })));
   pc.add(new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6).translate(0, 0.36, 0), toggleMat));
   canopy.add(pc);
@@ -201,7 +275,7 @@ export function createCanopy(cols) {
     const xs = u - 0.5, a2 = Math.abs(xs) * 2;
     c.u = u; c.xs = xs;
     c.cell = Math.abs(Math.sin(Math.PI * u * CELLS)); c.half = Math.pow(Math.abs(Math.sin(2 * Math.PI * u * CELLS)), 0.7);
-    c.taper = 1 - 0.13 * a2 * a2 * a2;
+    c.taper = 1 - 0.19 * a2 * a2 * a2;
     const t0 = 0.6 + 1.3 * Math.pow(a2, 1.5);                                  // the middle cells fill first, the end cells last
     c.infl = lerp(smooth(t0, t0 + 0.6, S.t), 0.07, S.k) * (1 + S.breath * Math.sin(S.time * 2.6 + u * 9));
     const R = ARC / (1 - 0.8 * S.k), a = xs * SPAN / R * S.spread;
@@ -210,7 +284,12 @@ export function createCanopy(cols) {
     c.nx = sa * ct; c.ny = ca * ct; c.nz = st;                                 // up out of the top skin
     c.fx = -sa * st; c.fy = -ca * st; c.fz = ct;                               // along the chord, towards the nose
     c.brake = lerp(S.brakeR, S.brakeL, smooth(-0.06, 0.06, xs)) * smooth(0.1, 0.45, a2);    // no brake lines on the middle cell
-    c.dz = 0;
+    // Pressure rounds the end cells. A small travelling ripple follows
+    // the free edge, fading out as the brake line takes up the slack.
+    const tension = c.infl * (1 - S.k) * (1 - S.st);
+    c.dz = -0.26 * tension * a2 * a2;
+    c.ripple = tension * (1 - .85 * c.brake) * (.024 * Math.sin(9*S.time + 17*u)
+      + .012 * Math.sin(15*S.time - 25*u));
     if (S.sh > 0) {
       // just before the stall the flow comes off the top skin in gusts: the cells breathe and the tips flutter
       const fl = Math.sin(S.time * 21 + u * 15) * 0.5 + Math.sin(S.time * 33.7 + u * 31) * 0.5;
@@ -229,13 +308,13 @@ export function createCanopy(cols) {
   }
   const skinY = (c, xc, top) => {
     const T = THICK * c.taper * (0.08 + 0.92 * c.infl), P = THICK * c.infl * pill(xc);
-    return top ? yTop(xc) * T + (c.cell * 0.07 + c.half * 0.1) * P : yBot(xc) * T + (c.cell * 0.1 - c.half * 0.07) * P;
+    return top ? yTop(xc) * T + (c.cell * 0.07 + c.half * 0.145) * P : yBot(xc) * T + (c.cell * 0.075 - c.half * 0.13) * P;
   };
   // the point at chord position xc, y above the chord line
   function place(out, c, xc, y) {
     const q = xc > 0.6 ? (xc - 0.6) / 0.4 : 0, q2 = q * q;
     const z = (NOSE - xc) * CHORD * c.taper + c.brake * q2 * 0.3;
-    y -= c.brake * q2 * 1.05;                                                  // the brake lines pull the tail down
+    y += q2 * (c.ripple - c.brake * 1.05);                                                  // the brake lines pull the tail down
     if (S.k > 0) y += S.k * 0.1 * (Math.sin(c.u * 37 + xc * 11) + Math.sin(c.u * 71 - xc * 23));     // lying on the ground: creased
     let px = c.x + c.nx * y + c.fx * z, py = c.y + c.ny * y + c.fy * z, pz = c.nz * y + c.fz * z + c.dz;
     if (S.unf < 1) {
@@ -243,8 +322,8 @@ export function createCanopy(cols) {
       const d = Math.min(1.2, Math.hypot(c.xs * 2, (xc - 0.4) * 1.4)), b = S.bs;
       px = lerp(c.xs * 0.9 * b, px, S.unf); py = lerp(S.H + (0.9 - d * 2.7) * b + y * 0.3, py, S.unf); pz = lerp((0.4 - xc) * 0.9 * b, pz, S.unf);
     }
-    const loose = (1 - c.infl) * S.flap;
-    if (loose > 0.01) {
+    const loose = Math.max(0, 0.96 - c.infl) * S.flap;
+    if (loose > 0) {
       const ph = S.time * 27 + c.u * 43 + xc * 9;
       px += Math.sin(ph) * 0.1 * loose; py += Math.sin(ph * 1.3 + 2) * 0.14 * loose; pz += Math.sin(ph * 0.7 + 4) * 0.1 * loose;
     }
@@ -270,7 +349,7 @@ export function createCanopy(cols) {
     S.slider = 1 - down; S.spread = lerp(0.2, 1, down) * (1 - 0.42 * S.st);
     const stow = (1 - smooth(2.4, 2.9, t)) * 0.45;                             // brakes set until the pilot has the toggles
     S.brakeL = lerp(Math.max(o.brakeL || 0, stow), 0.25, k); S.brakeR = lerp(Math.max(o.brakeR || 0, stow), 0.25, k);
-    S.flap = lerp(1 + 0.8 * S.st + 0.7 * S.sh, 0.12, k); S.breath = t > 2.5 ? 0.02 * (1 - k) : 0;
+    S.flap = lerp(1 + 0.8 * S.st + 0.7 * S.sh, 0.12, k); S.breath = smooth(2.5, 3.2, t) * 0.03 * (1 - k);
     S.pitch = lerp(TRIM - 0.5 * S.st + 0.2 * (o.front || 0) + S.sh * 0.05 * Math.sin(o.time * 19), -drop, k);          // stalled, the nose points up; on the front risers it points down
     canopy.rotation.set(lerp(o.swingX || 0, drop, k), o.yaw || 0, (o.swingZ || 0) * (1 - k));
 
@@ -351,12 +430,17 @@ export function createCanopy(cols) {
     // pilot chute: leads the way out, then trails behind the top skin on its bridle; the bag hangs on the bridle
     column(C, 0.5); place(_top, C, 0.45, skinY(C, 0.45, true));
     const trail = smooth(0.5, 1.7, t);
-    _pc.set(Math.sin(S.time * 13) * 0.22 * trail, lerp(3.6, 1.2 + Math.sin(S.time * 17) * 0.2, trail), lerp(0, -4.9, trail));
+    // As the main wing takes over, the pilot chute loses pressure and
+    // streams into the wake. Lift it again if the canopy stalls.
+    const slack = smooth(1.5, 3.2, t) * (1 - S.st) * (1 - k);
+    _pc.set((Math.sin(S.time * 5) * .14 + slack * (.63 + .25 * Math.sin(S.time * 2))) * trail,
+      lerp(3.6, 1.2 + Math.sin(S.time * 6.5) * .13 - 1.15 * slack, trail), lerp(0, -4.9, trail));
     if (S.st > 0) _pc.lerp(_d.set(Math.sin(S.time * 9) * 0.5, 4.5, -0.9), S.st);          // stalled: the air comes from below, it stands above the wing
     _pc.lerp(_d.set(0.4, 2.7, -0.6), k).add(_top);
     seg(_top, _pc, BRIDLE);
     _dir.copy(_pc).sub(_top).normalize();
-    pc.position.copy(_pc); pc.quaternion.setFromUnitVectors(UP, _dir); pc.scale.setScalar(lerp(1, 0.75, k));
+    pc.position.copy(_pc); pc.quaternion.setFromUnitVectors(UP, _dir); const size = lerp(1, .75, k);
+    pc.scale.set(size - slack * .46, size - slack * .18, size - slack * (.49 + .06 * Math.sin(S.time * 10)));
     bag.position.lerpVectors(_top, _pc, 0.24); bag.quaternion.setFromUnitVectors(UP, _dir);
     lineGeo.setDrawRange(0, nl * 2);
     lineGeo.attributes.position.needsUpdate = true; lineGeo.attributes.color.needsUpdate = true;
@@ -368,7 +452,7 @@ export function createCanopy(cols) {
   canopy.userData.recolour = palette => {
     skin.material.map.dispose();
     skin.material.map = paintSkin(palette);
-    pc.children[0].material.color.set(palette[0]);
+    dyePilotChute(palette);
     dyeRibs(palette);
     ribGeo.attributes.color.needsUpdate = true;
   };

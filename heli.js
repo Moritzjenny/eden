@@ -57,6 +57,11 @@ export function createHeli(scene, cfg) {
   const fmt = v => String(Math.round(v)).replace(/\B(?=(\d{3})+(?!\d))/g, "'");
   const peaks = cfg.peaks.map(([name, x, z, icon, sec, y]) => ({ name: y === undefined ? name : `${name} · ${fmt(y)} m`, icon: icon || '▲', s: sOf(x, z, y), lead: (sec || 5) * cfg.speed })).sort((a, b) => a.s - b.s);
 
+  // Continuous tangent at each route sample, for the airframe's pitch.
+  // Leave the original flight path and exit velocity used by the courses alone.
+  const pitch = new Float32Array(n);
+  for (let i = 0; i < n; i++) pitch[i] = Math.atan2(Y[(i + 1) % n] - Y[(i + n - 1) % n], 2 * ds);
+
   const M = cfg.plane ? planeModel() : heliModel(), g = M.g;
   scene.add(g);
 
@@ -67,17 +72,24 @@ export function createHeli(scene, cfg) {
     group: g, L, speed: cfg.speed, peaks, home: (first - (cfg.lead || 450) + L) % L,
     h: 0, climb: 0, s: 0,
     // put the machine at s metres along its round, flying v m/s; lean: extra nose-down while it gathers speed
-    set(s, v = cfg.speed, lean = 0) {
-      s = ((s % L) + L) % L; heli.s = s;
+    set(s, v = cfg.speed, lean = 0, visual = false) {
+      s = ((s % L) + L) % L;
       const f = s / ds, i = Math.floor(f) % n, j = (i + 1) % n, t = f - Math.floor(f), k = v / cfg.speed;
       g.position.set(X[i] + (X[j] - X[i]) * t, Y[i] + (Y[j] - Y[i]) * t, Z[i] + (Z[j] - Z[i]) * t);
-      heli.h = HD[i] + wrap(HD[j] - HD[i]) * t;
-      heli.climb = Math.atan2(Y[j] - Y[i], ds);
-      g.rotation.set((cfg.plane ? -0.06 : 0.07 * k + lean) - heli.climb, heli.h, (BK[i] + (BK[j] - BK[i]) * t) * k * k, 'YXZ');
-      g.updateMatrixWorld(true);
+      const heading = HD[i] + wrap(HD[j] - HD[i]) * t;
+      const tilt = pitch[i] + (pitch[j] - pitch[i]) * t;
+      if (!visual) {
+        heli.s = s; heli.h = heading;
+        heli.climb = Math.atan2(Y[j] - Y[i], ds);
+      }
+      // Physics samples keep the exact door transform. Rendering samples
+      // also smooth the pitch across the 8 m route segments.
+      g.rotation.set((cfg.plane ? -0.06 : 0.07 * k + lean) - (visual ? tilt : heli.climb),
+        heading, (BK[i] + (BK[j] - BK[i]) * t) * k * k, 'YXZ');
+      g.updateMatrix();
     },
     // put the machine in a hover at a place of its own (the parcours and the race start from one)
-    place(x, y, z, h) { g.position.set(x, y, z); heli.h = h; heli.climb = 0; g.rotation.set(0, h, 0, 'YXZ'); g.updateMatrixWorld(true); },
+    place(x, y, z, h) { g.position.set(x, y, z); heli.h = h; heli.climb = 0; g.rotation.set(0, h, 0, 'YXZ'); g.updateMatrix(); },
     // where the pilot stands (out: metres further out from the skid, up: metres higher)
     door: (v, out = 0, up = 0) => g.localToWorld(v.copy(SEAT).add(_v.set(out * SIDE, up, 0))),
     // stand an object on the skid, turned outwards by `out` (1 = looking out of the side, 0 = looking ahead)
@@ -151,7 +163,6 @@ function heliModel() {
   add(skin, [...batches.keys()]);
   const box = (w,h,d,mat,x,y,z) => add(new THREE.BoxGeometry(w,h,d), mat,x,y,z);
   const lamp = color => new THREE.MeshBasicMaterial({color});
-  const yellow = lamp('#ffd041');
   const ring = (r,t,mat,x,y,z) => add(new THREE.TorusGeometry(r,t,8,40).rotateY(Math.PI/2),mat,x,y,z);
   // Twin turbine pods, exhaust rims, navigation lamps and skid treads.
   for (const s of [-1,1]) {
@@ -184,27 +195,39 @@ function heliModel() {
     tube([sx * 1.12, -1.52, 2.0], [sx * 1.12, -1.3, 2.45], 0.05);
     for (const z of [1.15, -0.75]) tube([sx * 0.5, -0.8, z], [sx * 1.12, -1.5, z], 0.04);
   }
-  const blade = new THREE.MeshBasicMaterial({ color: '#15171a', transparent: true, opacity: 0.55, depthWrite: false });
-  const haze = new THREE.MeshBasicMaterial({ color: '#15171a', transparent: true, opacity: 0.09, depthWrite: false, side: THREE.DoubleSide });
-  const rotor = new THREE.Group(); rotor.position.set(0, 1.86, -0.2);
-  for (let k = 0; k < 4; k++) {
-    const arm = new THREE.Group();
-    arm.rotation.y = k * Math.PI / 2;
-    arm.add(new THREE.Mesh(new THREE.BoxGeometry(.21,.035,5).translate(0,0,2.65),blade));
-    arm.add(new THREE.Mesh(new THREE.BoxGeometry(.21,.036,.24).translate(0,0,5.27),yellow));
-    rotor.add(arm);
+  // A short exposure over the spinning blades. Each rotor is one draw,
+  // with soft trailing edges instead of bright tips jumping between frames.
+  function rotorDisc(radius, blades, tip) {
+    const c = document.createElement('canvas');
+    c.width = c.height = tip ? 512 : 128;
+    const ctx = c.getContext('2d'), r = c.width / 2;
+    ctx.translate(r, r);
+    const sweep = (from, to, colour, alpha) => {
+      ctx.strokeStyle = colour; ctx.lineWidth = (to - from) * r;
+      const arc = (start, end, opacity) => {
+        ctx.globalAlpha = opacity;
+        ctx.beginPath(); ctx.arc(0, 0, (from + to) * r / 2, start, end); ctx.stroke();
+      };
+      arc(0, Math.PI * 2, alpha * .45);
+      const step = 2 * Math.PI / blades;
+      for (let i = 0; i < blades; i++) {
+        const angle = i * step;
+        for (let j = 1; j <= 12; j++) arc(angle - step * j * .055, angle + step * j * .012, alpha / 12);
+      }
+    };
+    sweep(.025, tip ? .95 : .99, '#101823', tip ? .39 : .38);
+    if (tip) sweep(.95, .998, '#ffcf49', .46);
+    const map = new THREE.CanvasTexture(c);
+    map.colorSpace = THREE.SRGBColorSpace;
+    const material = new THREE.MeshBasicMaterial({ map, side: THREE.DoubleSide, transparent: true, depthWrite: false });
+    material.forceSinglePass = true;
+    return add(new THREE.CircleGeometry(radius, 64), material, 0, 0, 0, false);
   }
-  rotor.add(new THREE.Mesh(new THREE.CircleGeometry(5.4,64).rotateX(-Math.PI/2), haze));
-  g.add(rotor);
-  const tail = new THREE.Group(); tail.position.set(0,.63,-6.16);
-  tail.add(new THREE.Mesh(new THREE.CylinderGeometry(.13,.13,.28,16).rotateZ(Math.PI/2),steel));
-  for (let i=0;i<5;i++) {
-    const fan = new THREE.Mesh(new THREE.BoxGeometry(.04,1.09,.074),blade);
-    fan.rotation.x = Math.PI*i/5;
-    tail.add(fan);
-  }
-  tail.add(new THREE.Mesh(new THREE.CircleGeometry(.55,32).rotateY(Math.PI/2), haze));
-  g.add(tail);
+  const rotor = rotorDisc(5.4, 4, true);
+  rotor.geometry.rotateX(-Math.PI / 2); rotor.position.set(0, 1.86, -.2);
+  const tail = rotorDisc(.55, 10, false);
+  tail.geometry.rotateY(Math.PI / 2); tail.position.set(0, .63, -6.16);
+  add(new THREE.CylinderGeometry(.13,.13,.28,16).rotateZ(Math.PI/2),steel,0,.63,-6.16);
   g.scale.setScalar(SIZE);
   return { g, seat: new THREE.Vector3(1.12, -1.46, 0.35), side: 1, spin(dt) { rotor.rotation.y += dt * 31; tail.rotation.x += dt * 47; } };      // (the pilot on the left skid, below the open door)
 }

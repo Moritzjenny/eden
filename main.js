@@ -1,3 +1,4 @@
+import { controller, selection } from './controller.js';
 import { skies, airAt, stickAxis, keyAxis } from './conditions.js';
 import { lighting, locationLabel, panorama, vortices, valleyMist, pressureSound } from './alpine.js';
 import * as THREE from './vendor/three.module.min.js';
@@ -355,9 +356,11 @@ function initAudio() {
     for (let i = 0; i < d.length; i++) { const w = Math.random() * 2 - 1; last = (last + 0.02 * w) / 1.02; d[i] = w * 0.5 + last * 3; }
     if (ac.createStereoPanner) pressure = pressureSound(ac, master, noiseBuf);
     windSrc = ac.createBufferSource(); windSrc.buffer = noiseBuf; windSrc.loop = true;
-    windFilter = ac.createBiquadFilter(); windFilter.type = 'bandpass'; windFilter.frequency.value = 400; windFilter.Q.value = 0.7;
+    windFilter = ac.createBiquadFilter(); windFilter.type = 'bandpass'; windFilter.frequency.value = 280; windFilter.Q.value = 0.85;
+    const airTone = ac.createBiquadFilter();
+    airTone.type = 'lowpass'; airTone.frequency.value = 1450; airTone.Q.value = 0.35;
     windGain = ac.createGain(); windGain.gain.value = 0;
-    windSrc.connect(windFilter); windFilter.connect(windGain); windGain.connect(master); windSrc.start();
+    windSrc.connect(windFilter); windFilter.connect(airTone); airTone.connect(windGain); windGain.connect(master); windSrc.start();
     if (HELI && HELI.kind === 'balloon') {
       // the balloon: silence but for the burner's roar now and then (rotorGain carries the distance)
       rotorGain = ac.createGain(); rotorGain.gain.value = 0; rotorGain.connect(master);
@@ -374,13 +377,13 @@ function initAudio() {
       const chop = ac.createGain(); chop.gain.value = 0.55;
       // (a plane: the propeller's three blades buzz at some 110 Hz, the turbine whines higher)
       if (HELI.plane) lp.frequency.value = 520;
-      const lfo = ac.createOscillator(); lfo.type = 'sawtooth'; lfo.frequency.value = HELI.plane ? 108 : 19.5;
+      const lfo = ac.createOscillator(); lfo.type = 'sine'; lfo.frequency.value = HELI.plane ? 108 : 19.5;
       const depth = ac.createGain(); depth.gain.value = 0.45;
       lfo.connect(depth); depth.connect(chop.gain);
       src.connect(lp); lp.connect(chop); chop.connect(rotorGain); src.start(); lfo.start();
-      const whine = ac.createOscillator(); whine.type = 'sawtooth'; whine.frequency.value = 640;
+      const whine = ac.createOscillator(); whine.type = 'triangle'; whine.frequency.value = 640;
       const wf = ac.createBiquadFilter(); wf.type = 'bandpass'; wf.frequency.value = 900; wf.Q.value = 2;
-      const wg = ac.createGain(); wg.gain.value = 0.035;
+      const wg = ac.createGain(); wg.gain.value = 0.022;
       whine.connect(wf); wf.connect(wg); wg.connect(rotorGain); whine.start();
     }
     if (W.rail) {
@@ -449,6 +452,7 @@ canvas.addEventListener('pointermove', e => {
 const release = e => { if (e.pointerId !== touchId) return; touchId = null; inX = inY = 0; stick.style.display = 'none'; };
 canvas.addEventListener('pointerup', release);
 canvas.addEventListener('pointercancel', release);
+const pad = controller();
 let keyRoll = 0, keyPitch = 0;
 const keys = {};
 const keyName = e => ({KeyW:'ArrowUp', KeyS:'ArrowDown', KeyA:'ArrowLeft', KeyD:'ArrowRight'})[e.code] || e.key;
@@ -490,14 +494,17 @@ window.addEventListener('blur', resetInput);
 function readInput(dt) {
   const x = (keys.ArrowRight ? 1 : 0) - (keys.ArrowLeft ? 1 : 0);
   const y = (keys.ArrowDown ? 1 : 0) - (keys.ArrowUp ? 1 : 0);
-  const fine = keys.Shift ? 0.34 : 1;
-  if (!P.dynamic) return {roll: fine * (x || inX), pitch: fine * (y || inY)};
+  const fine = keys.Shift || pad.input.fine ? 0.34 : 1;
+  const pitch = state === 'canopy' && pad.input.brake > 0 ? Math.max(pad.input.pitch, pad.input.brake) : pad.input.pitch;
+  if (!P.dynamic) return {roll: fine * (x || inX || pad.input.roll), pitch: fine * (y || inY || pitch)};
   keyRoll = keyAxis(keyRoll, x, dt);
   keyPitch = keyAxis(keyPitch, y, dt);
-  return {roll: fine * (keyRoll || stickAxis(inX)), pitch: fine * (keyPitch || stickAxis(inY))};
+  return {roll: fine * (keyRoll || stickAxis(inX) || pad.input.roll), pitch: fine * (keyPitch || stickAxis(inY) || pitch)};
 }
 
 // ---------------- game state ----------------
+const TICK = 1 / 60;
+const previous = { pos: new THREE.Vector3() }, display = { pos: new THREE.Vector3() };
 let hudT = 0, physicsDebt = 0;
 let state = 'menu', time = 0, stateT = 0, shake = 0;
 let rideS = HELI ? HELI.home : 0, rideV = 0, exitS = null, rideT = 0;     // the helicopter: metres along its round, its speed, where the pilot last let go
@@ -539,6 +546,7 @@ function resetPlayer() {
   resetInput();
   wind.set(0,0,0);
   physicsDebt = 0;
+  previous.state = null; resetRideSample();
   Object.assign(P, { dynamic: MODE === 'free' && !sky.classic, rollRate: 0, margin: 0,
     lastBrake: 0, flarePulse: 0, peakLoad: 0, openLoss: 0, openedAt: 0, apFinal: false, armed: false, apFlare: false, apIn: false, stall: false, cl: 0.5, gam: 0, V: 0, gamma: 0, h: 0, bank: 0, aoa: 0, brake: 0, canopyT: 0, flightT: 0, dist: 0, maxV: 0,
     score: 0, prox: 0, proxScore: 0, mult: 1, highT: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, lowT: 0, cause: '', pin: 0, slideBonus: 0,
@@ -626,7 +634,17 @@ if (!MAP.city) loadCourse(MAP.data + 'course.json').then(c => {
 $('again').addEventListener('click', () => jump());
 jumpBtn.addEventListener('click', () => { if (state === 'ride') jump(); });
 // skip ahead to a little before the next named place (five seconds before a summit; before Zuoz, the run up the valley)
-skipBtn.addEventListener('click', () => { if (state !== 'ride') return; rideS = HELI.skip(rideS).s; rideV = HELI.speed; camState.init = false; });
+function resetRideSample() {
+  // Seed the new route segment with one tick of motion. A skip can land
+  // between simulation steps, even twice before the next step on fast screens.
+  previous.rideS = rideS - rideV * TICK;
+  previous.rideV = rideV;
+}
+skipBtn.addEventListener('click', () => {
+  if (state !== 'ride') return;
+  rideS = HELI.skip(rideS).s; rideV = HELI.speed;
+  resetRideSample(); camState.init = false;
+});
 $('toMenu').addEventListener('click', () => {
   stopReplay(); MODE = 'free'; if (HELI) { rideS = HELI.home; rideV = 0; } state = 'menu'; resetPlayer();
   $('end').classList.add('hidden'); $('menu').classList.remove('hidden'); hud.style.display = 'none'; camState.init = false; rideUi(false); featsChip();
@@ -1019,8 +1037,15 @@ function canopyEvent(label) { if (!CAN_EV.some(e => e.label === label)) CAN_EV.p
 
 // Interpolate only the displayed pose. Physics, scoring and replays keep the
 // exact fixed-step samples, including at refresh rates above 60 Hz.
-const TICK = 1 / 60;
-const previous = { pos: new THREE.Vector3() }, display = { pos: new THREE.Vector3() };
+function sampleAircraft() {
+  if (!HELI || hover()) return;
+  const t = clamp(physicsDebt / TICK, 0, 1);
+  const s = lerp(previous.rideS, rideS, t), speed = lerp(previous.rideV, rideV, t);
+  const lean = (1 - speed / HELI.speed) * 0.3;
+  HELI.set(s, speed, lean, true);
+}
+const canopyKeys = ['canopyT', 'brake', 'front', 'rollIn', 'cs', 'sto', 'cb'];
+const swingKeys = ['x','z','bx','bz'];
 function flightSample() {
   if (previous.state !== state || (state !== 'fly' && state !== 'canopy' && state !== 'slide')) return P;
   const t = clamp(physicsDebt / TICK, 0, 1);
@@ -1028,12 +1053,20 @@ function flightSample() {
   display.h = previous.h + wrapAngle(P.h - previous.h) * t;
   display.bank = lerp(previous.bank, P.bank, t);
   display.gamma = lerp(previous.gamma, P.gamma, t);
+  if (state === 'canopy') {
+    for (const key of canopyKeys) display[key] = lerp(previous[key], P[key], t);
+    for (const key of swingKeys) display[key] = lerp(previous[key], SW[key], t);
+  }
   return display;
 }
 function step(dt) {
   previous.state = state;
   previous.pos.copy(P.pos);
   previous.h = P.h; previous.bank = P.bank; previous.gamma = P.gamma;
+  if (state === 'canopy') {
+    for (const key of canopyKeys) previous[key] = P[key];
+    for (const key of swingKeys) previous[key] = SW[key];
+  }
   stateT += dt;
   if (P.dynamic && (state === 'fly' || state === 'canopy')) {
     airAt(wind, MAP_ID, sky, P.pos.x, P.pos.y, P.pos.z, P.flightT, groundOrWater);
@@ -1043,6 +1076,7 @@ function step(dt) {
   const inp = AUTO ? autopilot() : (DEBUG && window.__inp) || readInput(dt);
 
   if (HELI && !replay.active) {
+    previous.rideS = rideS; previous.rideV = rideV;
     // the helicopter flies its round whatever the pilot does; in the menu it waits in a hover
     // (a plane cannot wait in the air: it flies its round in the menu too)
     if (hover() || (state === 'menu' && !HELI.plane)) { rideS = HELI.home; rideV = 0; }
@@ -1380,7 +1414,9 @@ function updateFlierVisual(dt, pose = P) {
     if (!sliding && dipFoot(pose.pos.x, pose.pos.y, pose.pos.z, pose.h, P.wt, P.wk) && P.wd > 0) spray.touch(FOOT.x, FOOT.y, FOOT.z, P.vel.x, P.vel.z, P.wd, window.__pause ? stepping : dt); else spray.release();
   } else if (state === 'canopy' || state === 'landed') {
     if (state === 'landed') { P.settle = Math.min(1, P.settle + dt * 0.7); SW.bz = lerp(SW.bz, 0, Math.min(1, dt * 4)); }
-    hangPose(Object.assign(_live, { c: P.canopyT, br: P.brake, fr: P.front, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz, b: pose.bank, cs: P.cs, so: P.cst ? 0 : P.sto }), P.settle, state === 'landed');
+    const swing = pose === display ? pose : SW;
+    hangPose(Object.assign(_live, { c: pose.canopyT, br: pose.brake, fr: pose.front, ro: pose.rollIn,
+      sx: swing.x, sz: swing.z, bx: swing.bx, bz: swing.bz, b: pose.bank, cs: pose.cs, so: P.cst ? 0 : pose.sto }), P.settle, state === 'landed');
   } else {
     flier.pose(0, 0, 0, 0, true, time, state === 'exit' ? Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) : 0);   // knees bend for the push-off
   }
@@ -1429,17 +1465,20 @@ function updateCamera(dt, pose = P) {
     // while the wing opens the camera stands off to the side, then it settles behind the pilot.
     // In a spiral it does not let itself be whipped round with him: it hangs back over the axis of the helix and watches him go
     // round his wing. In a full stall it drops down and to the side, so that he is seen hanging under the slack cloth.
-    const sp = smooth(1.0, 1.35, Math.abs(P.cb));
+    const sp = smooth(1.0, 1.35, Math.abs(pose.cb));
     P.camH = P.camH === undefined ? pose.h : P.camH + wrapAngle(pose.h - P.camH) * (1 - Math.exp(-dt * lerp(14, 0.4, sp)));
     const R = sp * Math.sign(P.omega) * Math.min(8, Math.hypot(P.vel.x, P.vel.z) / Math.max(0.8, Math.abs(P.omega)));
     const bx = pose.pos.x - Math.cos(pose.h) * R, bz = pose.pos.z + Math.sin(pose.h) * R;          // the pilot, or the middle of his circle
-    const fx = Math.sin(P.camH), fz = Math.cos(P.camH), side = (1 - smooth(1.4, 3.6, P.canopyT)) * 9 + 9 * P.cs;
+    const fx = Math.sin(P.camH), fz = Math.cos(P.camH), side = (1 - smooth(1.4, 3.6, pose.canopyT)) * 9 + 9 * pose.cs;
     // Frame both the wing and the pilot. Ease back during a spiral or collapse.
-    const close = closeCam ? smooth(1.2, 3.6, P.canopyT) * (1 - sp) * (1 - P.cs) : 0;
-    const back = 20 + 8 * sp - 3 * P.cs - close * (camera.aspect < 0.8 ? 3 : 7);
-    const ahead = (20 - 12 * close) * (1 - sp) * (1 - P.cs);
-    want = _v.set(bx - fx * back + fz * side, pose.pos.y + 6 + 3 * sp - 6 * P.cs + close, bz - fz * back - fx * side);
-    look = _w.set(bx + fx * ahead, pose.pos.y - 5 + 3 * sp + 9 * P.cs + 7 * close, bz + fz * ahead);
+    const close = closeCam ? smooth(1.2, 3.6, pose.canopyT) * (1 - sp) * (1 - pose.cs) : 0;
+    // In the close view see under the wing. Ease the camera up on
+    // approach to leave the landing field visible below the pilot.
+    const under = close * smooth(16, 80, pose.pos.y - groundOrWater(pose.pos.x, pose.pos.z));
+    const back = 20 + 8 * sp - 3 * pose.cs - close * (camera.aspect < 0.8 ? 3 : 7);
+    const ahead = (20 - 12 * close) * (1 - sp) * (1 - pose.cs);
+    want = _v.set(bx - fx * back + fz * side, pose.pos.y + 6 + 3 * sp - 6 * pose.cs + close - 3.6 * under, bz - fz * back - fx * side);
+    look = _w.set(bx + fx * ahead, pose.pos.y - 5 + 3 * sp + 9 * pose.cs + 7 * close + 3.5 * under, bz + fz * ahead);
     k = 3;
   } else if (state === 'crashed') {
     // stays on the tumbling pilot, from behind the line he came in on, drifting round
@@ -2020,6 +2059,88 @@ function closePhoto() {
 }
 $('photoExit').onclick = closePhoto;
 
+// Gamepad buttons follow the browser's standard layout, including Xbox
+// and PlayStation controllers. Keep actions edge-triggered across screens.
+const menuPad = selection();
+let usingPad = false, padScreen = '', blurred = false;
+function leavePad() {
+  usingPad = false; padScreen = '';
+  menuPad.clear();
+  $('padHint').hidden = true;
+}
+window.addEventListener('pointerdown', leavePad, true);
+window.addEventListener('keydown', leavePad, true);
+window.addEventListener('blur', () => { blurred = true; pad.reset(); });
+window.addEventListener('focus', () => { blurred = false; });
+function disconnectPad() {
+  if (usingPad && !paused && !P.ended && ['ride', 'fly', 'canopy'].includes(state)) {
+    if (photo.active) closePhoto();
+    pauseGame();
+  }
+  leavePad();
+}
+function updateController(now, dt) {
+  if (document.hidden || blurred || !pad.poll(now, disconnectPad)) return;
+  const a = pad.input, pressed = i => !!(a.press & (1 << i));
+  const nav = a.move;
+  const changed = a.press || nav;
+  if (changed || a.roll || a.pitch) usingPad = true;
+  if (!usingPad) return;
+  const screen = photo.active ? 'photo' : $('guide').open ? 'guide' :
+    !$('feats').classList.contains('hidden') ? 'feats' : paused ? 'pause' : P.ended ? 'end' : state;
+  const entered = padScreen !== screen;
+  if (entered) {
+    menuPad.clear(); padScreen = screen;
+    $('padHint').hidden = screen !== 'menu';
+    if ((screen === 'ride' || screen === 'exit') && ac?.state === 'suspended' && !muted) toast('Für Ton einmal klicken oder tippen');
+  }
+  if (screen === 'photo') {
+    if (pressed(1) || pressed(3) || pressed(9)) return closePhoto();
+    photo.yaw += a.orbitX * dt * 2.4;
+    photo.pitch = clamp(photo.pitch + a.orbitY * dt * 1.7, -1.45, 1.45);
+    if (Math.abs(a.zoom) > .05) zoom.value = clamp(+zoom.value + a.zoom * dt * 44, 18, 92);
+    if (photo.film) {
+      if (pressed(0)) $('play').click();
+      if (pressed(5)) $('rate').click();
+      if (nav & 12) { seek.value = +seek.value + (nav & 4 ? -1 : 1); seek.oninput(); }
+    }
+    if (pressed(2) || (!photo.film && pressed(0))) $('capture').click();
+    return;
+  }
+  if (screen === 'guide' || screen === 'feats') {
+    if (pressed(0) || pressed(1) || pressed(9)) $(screen === 'guide' ? 'closeBrief' : 'featsClose').click();
+    else if (nav & 3) $(screen === 'guide' ? 'guide' : 'featsList').scrollTop += nav & 1 ? -125 : 125;
+    return;
+  }
+  if (screen === 'menu') {
+    if (pressed(8)) return $('brief').click();
+    if (pressed(3)) return $('kit').click();
+    if (pressed(2)) return $('air').click();
+    if (changed || entered) menuPad.navigate([
+      [$('featsBtn'), $('brief'), $('kit'), $('audio')], [$('go')],
+      [$('goRings'), $('goRace')], [$('air'), $('light')], [...$('maps').children]
+    ], $('go'), nav, pressed(0));
+    return;
+  }
+  if (screen === 'pause' || screen === 'end') {
+    if (screen === 'pause' && (pressed(9) || pressed(1))) return resumeGame();
+    if (screen === 'end' && pressed(1)) return $('toMenu').click();
+    if (pressed(3) && !$('film').hidden) return $('film').click();
+    if (changed || entered) {
+      if (screen === 'pause') menuPad.navigate([[$('resume')], [$('restart')], [$('back')], [$('film')]], $('resume'), nav, pressed(0));
+      else menuPad.navigate([[$('again'), $('toMenu')], [$('film')]], $('again'), nav, pressed(0));
+    }
+    return;
+  }
+  if (pressed(9) || pressed(1)) return pauseGame();
+  if (pressed(3)) return $('photoBtn').click();
+  if (pressed(2)) $('view').click();
+  if (pressed(0)) {
+    if (state === 'fly') deploy();
+    else if (state === 'ride') jump();
+  } else if (pressed(5) && state === 'ride' && !hover()) skipBtn.click();
+}
+
 // ---------------- main loop ----------------
 let last = performance.now();
 let sprayT = 0;
@@ -2027,6 +2148,7 @@ const _proj = new THREE.Vector3(), _ctr = new THREE.Vector2();
 function frame(now) {
   const dt = clamp((now - last) / 1000, 0, 0.1);
   last = now; if (!photo.active) time += dt;
+  updateController(now, dt);
   toastCool -= dt;
   if (!params.has('debug')) adaptQuality(dt);
 
@@ -2045,6 +2167,7 @@ function frame(now) {
   else if (state === 'menu' && !camOverride) {
     panorama(MAP_ID, camera, flier, groundH, reduced.matches ? 0 : time);
   } else if (!paused) {
+    sampleAircraft();
     const pose = flightSample();
     updateFlierVisual(dt, pose);
     updateCamera(dt, pose);
@@ -2086,9 +2209,9 @@ function frame(now) {
     const t = ac.currentTime;
     const v = replay.active ? (replay.cur.V || 0) * 0.7 : paused ? 0 : state === 'fly' ? P.V : state === 'canopy' ? P.V * 0.6 : 0;
     if (pressure) pressure(v, replay.active ? replay.cur.b : P.bank, state === 'fly' && !paused ? 1 - smooth(3, 40, P.pos.y - groundOrWater(P.pos.x, P.pos.z)) : 0);
-    windFilter.frequency.setTargetAtTime(250 + v * 18, t, 0.1);
-    windGain.gain.setTargetAtTime(state === 'menu' ? 0 : Math.min(0.9, v * 0.008 + flyIntensity * 0.35), t, 0.1);
-    if (rotorGain) { const d = camera.position.distanceTo(HELI.group.position); rotorGain.gain.setTargetAtTime(state === 'menu' ? 0 : 0.5 / (1 + d * d / 3600), t, 0.15); }
+    windFilter.frequency.setTargetAtTime(160 + Math.min(v, 100) * 8.5, t, 0.16);
+    windGain.gain.setTargetAtTime(state === 'menu' || (paused && !replay.active) ? 0 : Math.min(0.41, v * 0.0034 + flyIntensity * 0.105), t, 0.16);
+    if (rotorGain) { const d = camera.position.distanceTo(HELI.group.position); rotorGain.gain.setTargetAtTime(state === 'menu' || (paused && !replay.active) ? 0 : 0.34 / (1 + d * d / 3600), t, 0.15); }
     if (burnGain) burnGain.gain.setTargetAtTime(HELI.burn ? 1.3 : 0, t, HELI.burn ? 0.05 : 0.25);
     if (trainGain) { const k = paused ? 0 : W.rail.loudness(camera.position); trainGain.gain.setTargetAtTime(Math.min(0.8, k * 1.6), t, 0.2); trainFilter.frequency.setTargetAtTime(200 + 500 * Math.min(1, k * 3), t, 0.2); }
   }
@@ -2108,5 +2231,11 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 if (params.has('debug')) window.__game = { stepN: (n, dt) => { for (let i = 0; i < n; i++) { step(dt); if (window.__pause && !replay.active) { stepping = dt; updateFlierVisual(dt); stepping = 0; spray.update(dt, window.innerHeight * SCENE_DPR); } } }, spray, get clips() { return replay.clips; }, get replayT() { return replay.t; }, get replayRate() { return replay.rate; }, gotoClip: i => { replay.i = i; beginClip(); }, seekReplay: t => { replay.t = t; replayUpdate(0); }, get pgPass() { return [...PG_PASS.values()]; }, P, SW, W, START, get mode() { return MODE; }, startMode, get rings() { return RINGS; }, get rivals() { return RIVALS; }, get race() { return RS; }, get course() { return COURSE; }, renderer, setQuality, nextClip: () => { replay.i = (replay.i + 1) % replay.clips.length; beginClip(); for (let k = 0; k < 20; k++) replayUpdate(0.05); }, get clipCount() { return replay.clips.length; }, get state() { return state; }, groundH, TX, TZ, setCam: (p, l) => { camOverride = p ? [p, l] : null; } };
+// A controller press alone may not unlock Web Audio on a fresh page.
+function unlockAudio() {
+  if (ac?.state === 'suspended' && !photo.active && !document.hidden) ac.resume();
+}
+window.addEventListener('pointerdown', unlockAudio);
+window.addEventListener('keydown', unlockAudio);
 document.addEventListener('visibilitychange', () => { if (ac) document.hidden || photo.active ? ac.suspend() : ac.resume(); });
 

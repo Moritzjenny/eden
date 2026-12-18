@@ -210,7 +210,7 @@ export function pressureSound(ac, master, buffer) {
     for (const {src,filter,gain,sign} of layers) {
       src.playbackRate.setTargetAtTime(.69 + k*.68 + sign*roll*.09,t,.13);
       filter.frequency.setTargetAtTime(110 + k*280 + 360*near + sign*roll*80,t,.09);
-      gain.gain.setTargetAtTime(k*k*(.18+near*.32)*(1+sign*roll*.38),t,.12);
+      gain.gain.setTargetAtTime(k*k*(.095+near*.19)*(1+sign*roll*.38),t,.12);
     }
   };
 }

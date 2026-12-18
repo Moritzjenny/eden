@@ -255,19 +255,30 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     const v = new THREE.Vector3();
     W.syncExit = () => { heli.door(v); START.x = v.x; START.y = v.y; START.z = v.z; START.h = heli.h; };
     W.syncExit();
-    W.fromExit = (o, px, py, pz) => { const fx = Math.sin(START.h), fz = Math.cos(START.h); return o.set(START.x + px * fz + pz * fx, START.y + py, START.z - px * fx + pz * fz); };
+    const offset = (o, origin, h, px, py, pz) => {
+      const fx = Math.sin(h), fz = Math.cos(h);
+      return o.set(origin.x + px * fz + pz * fx, origin.y + py, origin.z - px * fx + pz * fz);
+    };
+    W.fromExit = (o, px, py, pz) => offset(o, START, START.h, px, py, pz);
     // menu: the machine waits in a hover, seen from below and behind (it shows against the sky, above the title); ride: from behind, looking ahead and down
     // (a map can frame it otherwise: heli.menuCam / heli.rideCam = [camera x, y, z, look x, y, z] in that frame)
     const mc = MAP.heli.menuCam, rc = MAP.heli.rideCam;
     W.menuCam = mc ? (a, pos, look) => { W.fromExit(pos, mc[0] + Math.sin(a) * 3, mc[1], mc[2]); W.fromExit(look, mc[3], mc[4], mc[5]); }
       : (a, pos, look) => { W.fromExit(pos, 14 + Math.sin(a) * 3, -13, -24); W.fromExit(look, -25, -17.5, 36); };
-    W.rideCam = rc ? (pos, look) => { W.fromExit(pos, rc[0], rc[1], rc[2]); W.fromExit(look, rc[3], rc[4], rc[5]); }
-      : (pos, look, aspect = 1) => {
-        // Leave room for the tail rotor on portrait screens.
+    W.rideCam = (pos, look, aspect = 1) => {
+      // Camera and passenger share the same interpolated skid, even when
+      // the renderer runs faster than the fixed simulation clock.
+      heli.door(v);
+      const h = heli.kind === 'balloon' ? START.h : heli.group.rotation.y;
+      if (rc) {
+        offset(pos, v, h, rc[0], rc[1], rc[2]);
+        offset(look, v, h, rc[3], rc[4], rc[5]);
+      } else {
         const narrow = Math.min(1.8, Math.max(0, .72 / aspect - 1));
-        W.fromExit(pos, 9 + 11 * narrow, 5.1 + 3 * narrow, -15 - 13 * narrow);
-        W.fromExit(look, -7 + 1.4 * narrow, -3.6 + 2 * narrow, 12);
-      };
+        offset(pos, v, h, 9 + 11 * narrow, 5.1 + 3 * narrow, -15 - 13 * narrow);
+        offset(look, v, h, -7 + 1.4 * narrow, -3.6 + 2 * narrow, 12);
+      }
+    };
     W.startFlag = new THREE.Object3D();
   } else {
     // ---------------- exit: a board over the edge ----------------

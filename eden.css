@@ -260,3 +260,10 @@ body:has(#end:not(.hidden),#menu:not(.hidden),#photo:not([hidden])) #medal{visib
  #light,#air{font-size:11px}
  #light svg,#air svg{width:16px}
 }
+
+/* Controller focus stays visible on the selected map and the lime start button. */
+body button.padFocus{outline:3px solid #fff!important;outline-offset:3px;box-shadow:0 0 0 7px #0b1621cc!important}
+#maps button.padFocus{outline-offset:-5px;outline-color:var(--acid)!important}
+#padHint{color:var(--acid);text-shadow:0 1px 3px #000;font-size:12px;font-weight:700;float:left;margin-top:1.55vh}
+@media(max-width:850px){#padHint{float:none;font-size:10px;text-align:center;margin-top:6px}#padHint:not([hidden]) + .credits{margin-top:4px}}
+@media(max-height:550px){#padHint{display:none}}
