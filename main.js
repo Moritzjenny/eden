@@ -1456,7 +1456,7 @@ function lookAround(dt, pose) {
   if (riding && HELI.kind === 'balloon') focus.y += 6;
   if (state === 'canopy') focus.y += 4 * smooth(0, OPEN_T, pose.canopyT);
   const offset = camera.position.sub(focus);
-  const yaw = -camState.pan * Math.PI;
+  const yaw = -camState.pan * (Math.PI / 2);
   offset.applyAxisAngle(upAxis, yaw);
   const angle = Math.atan2(offset.y, Math.hypot(offset.x, offset.z));
   const pitch = clamp(camState.tilt * 1.08, Math.min(0, -1.36 - angle), Math.max(0, 1.36 - angle));
