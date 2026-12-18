@@ -359,10 +359,10 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     const gy = groundH(lx + 24, lz + 6);
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 6, 6), new THREE.MeshLambertMaterial({ color: '#e8e8e8' })); pole.position.set(lx + 24, gy + 3, lz + 6);
     const sock = new THREE.Mesh(new THREE.ConeGeometry(0.42, 2.4, 10, 1, true), new THREE.MeshLambertMaterial({ color: '#ff6a1f', side: THREE.DoubleSide }));
-    sock.rotation.z = Math.PI / 2; sock.position.set(1.25, 2.7, 0); pole.add(sock); scene.add(pole);
+    sock.geometry.translate(0, 1.2, 0); sock.rotation.z = -Math.PI / 2; sock.position.set(0.12, 2.7, 0); pole.add(sock); scene.add(pole);
     // a faint column of light marks the field from far away
     const beam = lightColumn(lx, lz, new THREE.Color(1.0, 0.36, 0.2));
-    W.beams.push({ beam, x: lx, z: lz, sock: pole });
+    W.beams.push({ beam, x: lx, z: lz, sock: pole, fabric: sock });
   }
 
   // ---------------- the Crack ----------------
@@ -477,6 +477,7 @@ export async function buildWorld({ scene, renderer, sunDir, fog, onProgress = ()
     for (const f of W.beams) {
       const d = Math.hypot(camera.position.x - f.x, camera.position.z - f.z);
       f.beam.material.uniforms.uA.value = 0.34 * Math.min(1, Math.max(0, (d - 140) / 900));   // gone when you are on final
+      f.fabric.rotation.z = -Math.PI / 2;
       f.sock.rotation.y = 0.6 + Math.sin(time * 0.7) * 0.25;
     }
     if (W.dam) { const t = W.dam.touch, d = Math.hypot(camera.position.x - t.x, camera.position.z - t.z); t.beam.material.uniforms.uA.value = (t.off ? 0 : 0.5) * Math.min(1, Math.max(0, (d - 90) / 400)); }

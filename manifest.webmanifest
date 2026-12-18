@@ -6,5 +6,5 @@
   "orientation": "any",
   "background_color": "#0b1621",
   "theme_color": "#0b1621",
-  "icons": [{ "src": "icon.png", "sizes": "512x512", "type": "image/png" }]
+  "icons": [{ "src": "eden-icon.png", "sizes": "512x512", "type": "image/png" }]
 }

@@ -235,3 +235,28 @@ body:has(#end:not(.hidden),#menu:not(.hidden),#photo:not([hidden])) #medal{visib
  #maps{display:flex;overflow-x:auto;touch-action:pan-x;scrollbar-width:none}
  .place{flex:0 0 max(100px,13vw)}
 }
+
+/* Flight conditions and air-relative instruments */
+#air{display:flex;align-items:center;gap:8px;font-size:14px;font-weight:650;padding:8px 0;text-shadow:0 1px 3px #000}
+#air svg,#air:hover,#windDir{color:var(--acid)}
+#variometer{position:absolute;right:var(--pad);bottom:calc(5vh + 101px + var(--sab));text-align:right;
+  font-size:13px;font-weight:700;color:white;line-height:1.52;font-variant-numeric:tabular-nums;text-shadow:0 1px 3px #041321,0 2px 9px #041321}
+#flightCue{color:var(--acid);font-size:12px}
+#flightCue.caution{color:#ffcb78;background:#3d150abf;border-radius:4px;padding:0 6px}
+#windDir{display:inline-block;font:900 18px/1 Arial;margin-right:6px}
+@media(max-width:620px),(max-height:550px){
+ #air{font-size:12px}
+ #air,#light{gap:5px}
+ .mapBar b span,.mapBar .chev{display:none}
+ .mapBar{gap:10px}
+ #variometer{font-size:12px;bottom:calc(5vh + 84px + var(--sab))}
+}
+@media(max-height:550px) and (orientation:landscape){
+ #variometer{bottom:calc(5vh + 68px + var(--sab));font-size:11px}
+}
+@media(max-width:380px){
+ .mapBar{gap:6px}
+ .mapBar b{font-size:9px;letter-spacing:.08em}
+ #light,#air{font-size:11px}
+ #light svg,#air svg{width:16px}
+}

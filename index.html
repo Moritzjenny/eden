@@ -9,7 +9,23 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Wingsuit">
 <meta name="theme-color" content="#0b1621">
-<link rel="apple-touch-icon" href="icon.png">
+<link rel="icon" type="image/png" href="eden-icon.png">
+<link rel="apple-touch-icon" href="eden-icon.png">
+<meta name="description" content="Flieg im Wingsuit durch die Schweizer Alpen und über Zürich. Acht Fluggebiete, Freiflug, Parcours und Rennen im Browser.">
+<meta property="og:type" content="website">
+<meta property="og:locale" content="de_CH">
+<meta property="og:url" content="https://moritzjenny.github.io/eden/">
+<meta property="og:title" content="EDEN · Wingsuit">
+<meta property="og:description" content="Von der Jungfrau ins Lauterbrunnental oder direkt am Matterhorn vorbei. Fliege in acht Schweizer Gebieten und lande am Schirm.">
+<meta property="og:image" content="https://moritzjenny.github.io/eden/eden-wingsuit.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="EDEN Wingsuit – Pilot im gelben Wingsuit vor dem Matterhorn im Abendlicht">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="EDEN · Wingsuit">
+<meta name="twitter:description" content="Acht Schweizer Fluggebiete. Fliege im Wingsuit und lande am Schirm.">
+<meta name="twitter:image" content="https://moritzjenny.github.io/eden/eden-wingsuit.jpg">
 <link rel="manifest" href="manifest.webmanifest">
 <title>Wingsuit Eden</title>
 <link rel="preload" href="vendor/barlow.woff" as="font" type="font/woff" crossorigin>
@@ -168,6 +184,10 @@
     <div id="prox"><span>PROXIMITY</span><b id="proxScore">0</b><em id="proxMulti">x1</em><div id="proxBar"><div id="proxFill"></div></div></div>
   </div>
   <div id="nav" class="t"><i>⬆</i> <span>0 km</span></div>
+  <div id="variometer" hidden>
+    <div id="windReadout"><i id="windDir">↑</i><span id="windSpeed"></span></div>
+    <div id="vertical"></div><div id="flightCue"></div>
+  </div>
   <div id="speed" class="t"><div id="gauge"></div><div><b id="sSpd">0</b><span>km/h</span></div><div><b id="sAgl">0</b><span>m über Grund</span></div></div>
   <div id="toast" class="t"></div>
   <div id="hint" class="t"></div>
@@ -208,6 +228,7 @@
   </main>
   <footer>
     <div class="mapBar"><b>Fluggebiete <span id="count"></span></b><hr>
+      <button id="air" aria-label="Wind und Flugmodell für den Freiflug wechseln"><svg viewBox="0 0 24 24"><path d="M2 8h10a3 3 0 1 0-3-3M2 12h17a3 3 0 1 0-3-3M5 16h9a3 3 0 1 1-3 3"/></svg><span id="airName">Alpin</span><span class="chev">›</span></button>
       <button id="light" title="Lichtstimmung wechseln" disabled><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="5"/><path d="M12 1v3m0 16v3M1 12h3m16 0h3M4 4l2 2m12 12 2 2M4 20l2-2M18 6l2-2"/></svg><span id="lightName">Alpenglühen</span><span class="chev">›</span></button>
     </div>
     <div id="maps" aria-label="Fluggebiet auswählen"></div>
@@ -218,15 +239,20 @@
   <button id="closeBrief" aria-label="Schliessen">×</button>
   <h2>Flugbriefing</h2>
   <h3 id="mapBrief"></h3><b id="goSub"></b><p id="mapInfo"></p>
+  <h3>Flugbedingungen</h3>
+  <p>Wähle beim Windsymbol im Menü zwischen Alpin mit Hangaufwind, kräftigem Föhn und Windstille. Klassik nutzt das bisherige Flugmodell. Parcours und Rennen bleiben für alle windstill im klassischen Modell.</p>
+  <p>Der kleine Windpfeil zeigt, wohin dich der Wind versetzt. Die Geschwindigkeit in km/h gilt relativ zur Luft. Die zweite Anzeige zeigt Steigen oder Sinken über Grund.</p>
   <h3>Steuerung</h3>
   <p>Zieh mit einem Finger oder der Maus auf dem Bild. Am Rechner gehen auch Pfeiltasten oder WASD.</p>
   <dl>
     <dt>← →</dt><dd>Kurve fliegen</dd><dt>↑</dt><dd>Abtauchen, ganz nach oben für den Sturzflug</dd><dt>↓</dt><dd>Hochziehen und vor dem Öffnen abfangen</dd>
-    <dt>Leertaste</dt><dd>Abspringen oder Schirm öffnen</dd>
+    <dt>Shift</dt><dd>Gedrückt halten für feine Korrekturen</dd><dt>Leertaste</dt><dd>Abspringen oder Schirm öffnen</dd>
     <dt>C / F</dt><dd>Kamera wechseln / Fotomodus</dd><dt>P / Esc</dt><dd>Pause und Replays</dd><dt>M</dt><dd>Ton ein oder aus</dd>
   </dl>
   <h3>Tiefflug</h3><p>Flieg dicht an Graten, Wänden und Bäumen entlang. Je länger du tief bleibst, desto höher steigt dein Multiplikator, bis zu ×5.</p>
-  <h3>Am Schirm</h3><p>Nach unten ziehen bremst. Hältst du zu lange, reisst die Strömung ab. Drück nach oben zum Antauchen oder lenke hart ein für eine Steilspirale.</p>
+  <h3>Öffnung im Freiflug</h3>
+  <p>Beim Ziehen laufen erst die Leinen aus, dann füllt sich der Schirm. Die Höhenreserve schätzt den kleinsten Bodenabstand während dieser Zeit. Gebäude, Bäume und Kabel sind in dieser Schätzung nicht enthalten. Bei viel Fahrt kostet ein steiler Sturzflug besonders viel Höhe.</p>
+  <h3>Am Schirm</h3><p>Ein kurzer Zug nach unten fängt den Sinkflug ab. Am stärksten wirkt er mit genügend Fahrt und waagerechtem Schirm. Hältst du zu lange, reisst die Strömung ab. Drück nach oben zum Antauchen oder lenke hart ein für eine Steilspirale.</p>
 </dialog>
 <div id="photo" hidden>
   <div id="orbit"></div>
