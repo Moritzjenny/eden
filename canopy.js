@@ -1,6 +1,6 @@
 import * as THREE from './vendor/three.module.min.js';
 import { SHOULDER_Y } from './flier.js';
-import { CELLS } from './chute.js';
+import { CELLS, LINE_LENGTH } from './chute.js';
 
 // Ram-air canopy: the seven-cell wing wingsuit and BASE pilots fly. Like the pilot it is 1.65 x life size.
 // Frame: origin where the risers leave the shoulders, y up along the lines, z ahead, x to the pilot's left.
@@ -22,7 +22,7 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
-const SPAN = 11.6, CHORD = 4.9, THICK = 0.66, ARC = 9.6, H = 7.1, TRIM = 0.13;
+const SPAN = 11.6, CHORD = 4.9, THICK = 0.66, ARC = 9.6, H = LINE_LENGTH * 1.65, TRIM = 0.13;
 const NOSE = 0.36;                       // the lines meet under the front third of the wing
 const TOP0 = 0.03, BOT0 = 0.1;           // the nose is open between the lip of the top skin and the lip of the bottom skin
 const ROWS = [0.1, 0.33, 0.58, 0.82];    // A, B, C, D along the chord
@@ -379,7 +379,10 @@ export function createCanopy(cols) {
     const stow = (1 - (S.cells ? smooth(1.96, 2.4, t) : smooth(2.4, 2.9, t))) * 0.45;                             // brakes set until the pilot has the toggles
     S.brakeL = lerp(Math.max(o.brakeL || 0, stow), 0.25, k); S.brakeR = lerp(Math.max(o.brakeR || 0, stow), 0.25, k);
     S.flap = lerp(1 + 0.8 * S.st + 0.7 * S.sh, 0.12, k); S.breath = smooth(2.5, 3.2, t) * 0.03 * (1 - k);
-    S.pitch = lerp(TRIM - 0.5 * S.st + 0.2 * (o.front || 0) + S.sh * 0.05 * Math.sin(o.time * 19), -drop, k);          // stalled, the nose points up; on the front risers it points down
+    // As the span levels in a vertical dive the centre intakes point down.
+    const vertical = smooth(1, Math.PI / 2, o.swingX || 0) * smooth(0.9, 1.3, Math.abs(o.swingZ || 0));
+    const trim = (TRIM + 0.2 * (o.front || 0)) * (1 - vertical);
+    S.pitch = lerp(trim - 0.5 * S.st + S.sh * 0.05 * Math.sin(o.time * 19), -drop, k);
     canopy.rotation.set(lerp(o.swingX || 0, drop, k), o.yaw || 0, (o.swingZ || 0) * (1 - k));
 
     // skins and ribs

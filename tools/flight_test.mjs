@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { freeStep, G } from '../aero.js';
 import { airAt, skies, stickAxis, keyAxis } from '../conditions.js';
-import { pull, inflateStep, openingMargin, flareHeight, OPEN_TIME, chuteStep, CHUTE, touchdown } from '../chute.js';
+import { pull, inflateStep, openingMargin, flareHeight, OPEN_TIME, chuteStep, spiralTilt, CHUTE, touchdown } from '../chute.js';
 
 const flat = () => 0, calm = { x: 0, y: 0, z: 0 }, dt = 1 / 60;
 function suit(V = 60, gam = -0.4) {
@@ -116,6 +116,29 @@ for (let i = 0; clearance > 0.4; i++) {
 }
 assert.equal(touchdown({x:0, y:-sink(trim), z:trim.V * Math.cos(trim.gam)}, 0, 0, 0), 2);
 
+// The centre inlets face down as the canopy reaches the axis of a tight
+// spiral. Mirrored turns have the same pitch and bank in opposite directions.
+for (const side of [-1, 1]) {
+  const turn = wing();
+  let tilt = 0;
+  for (let i = 0; i < 840; i++) {
+    chuteStep(turn, 0, i < 480 ? side : 0, dt);
+    const prev = tilt;
+    tilt = spiralTilt(turn, turn.surge, prev, dt);
+    const pitch = turn.surge + tilt;
+    assert(Math.abs(tilt - prev) <= 2.5 * dt + 1e-8);
+    assert(pitch <= Math.PI / 2 + 1e-8);
+    if (i === 20) assert.equal(tilt, 0);
+    if (i === 120) assert(pitch > 0.5 && pitch < 1.1);
+    if (i === 479) {
+      assert(turn.cb * side > 1.2);
+      assert(Math.sin(pitch) > 0.999);
+      assert(Math.abs(Math.sin(turn.cb) * Math.cos(pitch)) < 0.01);
+    }
+  }
+  assert(Math.abs(tilt) < 1e-6);
+}
+assert.equal(spiralTilt(half, half.surge, 0, dt), 0);
 const canopy = wing(), spiral = wing();
 for (let i = 0; i < 360; i++) {
   chuteStep(canopy, 1, 0, dt);

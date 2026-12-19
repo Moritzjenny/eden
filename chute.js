@@ -29,6 +29,24 @@ const C = CHUTE;
 // Freiflug. The line travel, pressure in the seven cells and the motion of
 // the suspended pilot are simulation state. Rendering only samples them.
 export const CELLS = 7;
+export const LINE_LENGTH = 7.1 / 1.65; // metres from harness to the centre of the wing
+
+// The canopy turns on a smaller radius than the pilot. Its forward speed
+// falls by omega times the inward offset. At the axis it flies straight
+// down. Rotate about the heading frame's lateral axis, before bank, so
+// the entire leading edge levels out. Keep pendulum motion in gentle turns.
+export function spiralTilt(s, swingX, previous, dt) {
+  const blend = smooth(0.62, 1.18, Math.abs(s.cb)) * smooth(0.32, 0.74, -s.gam) * (1 - s.cs);
+  if (!blend && !previous) return 0;
+  const inward = LINE_LENGTH * Math.sin(s.cb);
+  const forward = Math.max(0, s.V * Math.cos(s.gam) - s.omega * inward);
+  const target = blend * (Math.atan2(-s.V * Math.sin(s.gam), forward) - swingX);
+  // Limit rotation on abrupt releases and keep surge from carrying the
+  // nose past vertical when the pilot starts swinging out.
+  const change = (target - previous) * (1 - Math.exp(-dt * 8));
+  return Math.min(Math.PI / 2 - swingX, previous + clamp(change, -2.5 * dt, 2.5 * dt));
+}
+
 function initWing(s, pressure) {
   s.cells = new Float32Array(CELLS).fill(pressure);
   s.left = s.right = s.surge = s.surgeRate = 0;

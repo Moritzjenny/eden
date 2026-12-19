@@ -11,7 +11,7 @@ import { clamp, lerp, smooth, wrapAngle } from './util.js';
 import { aeroStep, freeStep, G, AERO, pitchFor } from './aero.js';
 import { createGore } from './gore.js';
 import { createGuts } from './guts.js';
-import { chuteStep, CHUTE, CELLS, flareHeight, pull, inflateStep, openingMargin, touchdown, OPEN_TIME as OPEN_T } from './chute.js';
+import { chuteStep, CHUTE, CELLS, spiralTilt, flareHeight, pull, inflateStep, openingMargin, touchdown, OPEN_TIME as OPEN_T } from './chute.js';
 import { buildWorld, MAPS, MAP, MAP_ID } from './world.js';
 import * as feats from './feats.js';
 import { initFeatsUi, popMedal, endRows, setSound } from './featsui.js';
@@ -514,7 +514,7 @@ const P = {
   score: 0, prox: 0, knapp: 0, flare: 0, open: 0, land: 0, target: 0, nearIds: new Set(), lowT: 0, cause: '',
 };
 // only for the eye: how the wing leans over the pilot (x: back, z: into the turn) and how his body hangs under it (bx, bz), each a pendulum
-const SW = { x: 0, vx: 0, z: 0, vz: 0, bx: -Math.PI / 2, bvx: 0, bz: 0, bvz: 0 };
+const SW = { x: 0, vx: 0, z: 0, vz: 0, dive: 0, bx: -Math.PI / 2, bvx: 0, bz: 0, bvz: 0 };
 const RAG_REC = [];                // the rag doll of a crash, frame by frame, for the replay
 const CRASH_T = 3.4;               // seconds the pilot tumbles before the result is shown
 const BEST = { free: 0, rings: 0, race: 0 };
@@ -563,7 +563,7 @@ function resetPlayer() {
   Object.assign(RS, { place: 0, cand: 0, candT: 0, t: 0, time: 0, pen: 0, miss: 0, final: 0, dnf: false, done: false, rem: 1e9, gap: 0, best: false, old: 0 });
   CAN_EV.length = 0;
   spray.clear();
-  Object.assign(SW, { x: 0, vx: 0, z: 0, vz: 0, bx: -Math.PI / 2, bvx: 0, bz: 0, bvz: 0 });
+  Object.assign(SW, { x: 0, vx: 0, z: 0, vz: 0, dive: 0, bx: -Math.PI / 2, bvx: 0, bz: 0, bvz: 0 });
   flier.ragdoll.sim.stop(); RAG_REC.length = 0; guts.clear();
   P.nearIds = new Set();
   for (const g of gates) g.done = false;
@@ -658,7 +658,7 @@ function deploy() {
   if (P.dynamic) { pull(P); P.openedAt = P.pos.y; }
   canopy.visible = true;
   // the pilot chute pulls the wing out against the airflow: at first it trails straight behind, the pilot still lying in the wind
-  Object.assign(SW, { x: -(Math.PI / 2 + P.gamma) * 0.95, vx: 0, z: 0, vz: 0, bx: -(P.gamma + P.aoa), bvx: 0, bz: 0, bvz: 0 });
+  Object.assign(SW, { x: -(Math.PI / 2 + P.gamma) * 0.95, vx: 0, z: 0, vz: 0, dive: 0, bx: -(P.gamma + P.aoa), bvx: 0, bz: 0, bvz: 0 });
   chuteBtn.style.display = 'none'; hint('');
   if (P.dynamic) burst(0.35, 3000, 800, 0.27); else sfx.open();
   const kmh = P.V * 3.6;
@@ -1056,6 +1056,9 @@ function canopyStep(dt, inp) {
     SW.vx += ((clamp(tx, -1.2, 0.95) - SW.x) * w * w - SW.vx * dmp * w) * dt; SW.x = clamp(SW.x + SW.vx * dt, -1.4, 1.25);
     SW.vz += ((clamp(tz, -1.5, 1.5) - SW.z) * w * w - SW.vz * dmp * w) * dt; SW.z = clamp(SW.z + SW.vz * dt, -1.54, 1.54);
   }
+  // Keep the spiral rotation separate from the fore/aft swing. The
+  // harness and wing share it, including while flying out of the turn.
+  SW.dive = ready ? spiralTilt(P, SW.x, SW.dive, dt) : 0;
   // The pilot follows the loaded lines with a slight delay.
   SW.bvx += ((-Math.PI / 2 + 0.12 + clamp(SW.x, -0.7, 0.6) * 0.6 - SW.bx) * 20 - SW.bvx * 3.6) * dt; SW.bx += SW.bvx * dt;
   SW.bvz += ((SW.z * 0.92 - SW.bz) * 26 - SW.bvz * 3.4) * dt; SW.bz += SW.bvz * dt;
@@ -1078,7 +1081,7 @@ function blendCells(out, a, b, t) {
   return out;
 }
 const canopyKeys = ['canopyT', 'gload', 'brake', 'front', 'rollIn', 'cs', 'sto', 'cb'];
-const swingKeys = ['x','z','bx','bz'];
+const swingKeys = ['x','z','dive','bx','bz'];
 function flightSample() {
   if (previous.state !== state || (state !== 'fly' && state !== 'canopy' && state !== 'slide')) return P;
   const t = clamp(physicsDebt / TICK, 0, 1);
@@ -1413,6 +1416,7 @@ function hangPose(a, settle, landed, yaw = 0) {
   const hangY = STAND_Y * (1 - Math.exp(-a.c * 3)) - 0.39 * flex * flex;
   // the body hangs from the shoulders: turned into the turn, swinging with the lines
   pivot.quaternion.setFromAxisAngle(AZ, a.bz * (1 - e)).multiply(_qx.setFromAxisAngle(AX, lerp(a.bx, -Math.PI / 2, e))).multiply(_qz.setFromAxisAngle(AZ, a.b * (1 - e)));
+  pivot.quaternion.premultiply(_qx.setFromAxisAngle(AX, a.dive * (1 - e)));
   const k = smooth(0, 0.5, a.c);
   _v.set(0, 0, SHZ).applyQuaternion(pivot.quaternion);
   pivot.position.set(-_v.x * k, hangY + (SHZ - _v.y) * k, -_v.z * k);
@@ -1426,7 +1430,7 @@ function hangPose(a, settle, landed, yaw = 0) {
   canopy.visible = true;
   canopy.position.set(0, hangY + SHOULDER_Y - STAND_Y, 0);
   flier.hand(0, _hands[0]); flier.hand(1, _hands[1]);
-  canopy.userData.update({ t: a.c, time: a.c, cells: a.cells, load: a.load, brakeL: pullL, brakeR: pullR, front: fr, swingX: a.sx, swingZ: a.sz, settle: e, drop: P.drop, hands: landed ? null : _hands, yaw, stall: landed ? 0 : a.cs || 0, shake: landed ? 0 : a.so || 0 });
+  canopy.userData.update({ t: a.c, time: a.c, cells: a.cells, load: a.load, brakeL: pullL, brakeR: pullR, front: fr, swingX: a.sx + a.dive, swingZ: a.sz, settle: e, drop: P.drop, hands: landed ? null : _hands, yaw, stall: landed ? 0 : a.cs || 0, shake: landed ? 0 : a.so || 0 });
 }
 const _live = {};
 let stepping = 0;          // tests step the flight by hand: the spray follows those steps
@@ -1439,7 +1443,7 @@ function updateFlierVisual(dt, pose = P) {
       const R = flier.ragdoll.sim.p;
       P.settle = Math.min(1, P.settle + dt * 0.8);
       canopy.position.set(R[3] - rig.position.x, R[4] - rig.position.y, R[5] - rig.position.z);
-      canopy.userData.update({ t: Math.max(P.canopyT, 0.5), time, brakeL: 0, brakeR: 0, swingX: SW.x, swingZ: SW.z, settle: P.settle * P.settle * (3 - 2 * P.settle), drop: dropFor(R[3], R[4], R[5], P.crashH), yaw: P.crashH });
+      canopy.userData.update({ t: Math.max(P.canopyT, 0.5), time, brakeL: 0, brakeR: 0, swingX: SW.x + SW.dive, swingZ: SW.z, settle: P.settle * P.settle * (3 - 2 * P.settle), drop: dropFor(R[3], R[4], R[5], P.crashH), yaw: P.crashH });
     }
     return;
   }
@@ -1462,7 +1466,7 @@ function updateFlierVisual(dt, pose = P) {
     if (state === 'landed') { P.settle = Math.min(1, P.settle + dt * 0.7); SW.bz = lerp(SW.bz, 0, Math.min(1, dt * 4)); }
     const swing = pose === display ? pose : SW;
     hangPose(Object.assign(_live, { c: pose.canopyT, cells: pose.cells, load: pose.gload, br: pose.brake, fr: pose.front, ro: pose.rollIn,
-      sx: swing.x, sz: swing.z, bx: swing.bx, bz: swing.bz, b: pose.bank, cs: pose.cs, so: P.cst ? 0 : pose.sto }), P.settle, state === 'landed');
+      sx: swing.x, sz: swing.z, dive: swing.dive, bx: swing.bx, bz: swing.bz, b: pose.bank, cs: pose.cs, so: P.cst ? 0 : pose.sto }), P.settle, state === 'landed');
   } else {
     flier.pose(0, 0, 0, 0, true, time, state === 'exit' ? Math.sin(Math.min(stateT / 0.35, 1) * Math.PI) : 0);   // knees bend for the push-off
   }
@@ -1705,7 +1709,7 @@ let paused = false, pausedScene = null;
 function recordSample(agl) {
   const c = state === 'canopy' ? P.canopyT : 0;
   REC.push({ t: P.flightT, x: P.pos.x, y: P.pos.y, z: P.pos.z, h: P.h, g: P.gamma, b: P.bank, pin: P.pin || 0, st: !!P.stall, aoa: P.aoa, agl, V: P.V, rs: P.steer, fl: P.flail, wt: P.wt, wd: P.wd, wk: P.wk, cs: P.cs,
-    c, cells: P.cells?.slice(), load: P.gload, br: P.brake, fr: P.front, so: P.cst ? 0 : P.sto, ro: P.rollIn, sx: SW.x, sz: SW.z, bx: SW.bx, bz: SW.bz, tr: W.rail ? W.rail.snap() : null, ar: W.air ? W.air.snap() : 0 });
+    c, cells: P.cells?.slice(), load: P.gload, br: P.brake, fr: P.front, so: P.cst ? 0 : P.sto, ro: P.rollIn, sx: SW.x, sz: SW.z, dive: SW.dive, bx: SW.bx, bz: SW.bz, tr: W.rail ? W.rail.snap() : null, ar: W.air ? W.air.snap() : 0 });
 }
 function sampleAt(t, out) {
   let lo = 0, hi = REC.length - 1;
@@ -1716,7 +1720,7 @@ function sampleAt(t, out) {
   out.t = t; out.st = a.st;
   out.wk = a.wk;
   out.cells = a.cells && b.cells ? blendCells(out.blend ??= new Float32Array(CELLS), a.cells, b.cells, f) : null;
-  for (const k of ['x', 'y', 'z', 'g', 'b', 'pin', 'aoa', 'agl', 'V', 'rs', 'fl', 'wt', 'wd', 'cs', 'c', 'load', 'br', 'fr', 'so', 'ro', 'sx', 'sz', 'bx', 'bz', 'ar']) out[k] = lerp(a[k], b[k], f);
+  for (const k of ['x', 'y', 'z', 'g', 'b', 'pin', 'aoa', 'agl', 'V', 'rs', 'fl', 'wt', 'wd', 'cs', 'c', 'load', 'br', 'fr', 'so', 'ro', 'sx', 'sz', 'dive', 'bx', 'bz', 'ar']) out[k] = lerp(a[k], b[k], f);
   if (!a.c) out.c = 0;                // the pull itself is a cut, not a blend
   if (a.tr) out.tr = a.tr.map((v, i) => (v >= 0 && b.tr[i] >= 0 ? lerp(v, b.tr[i], f) : v));
   out.h = a.h + wrapAngle(b.h - a.h) * f;
@@ -1942,7 +1946,7 @@ function replayUpdate(dt) {
     const f = ragFrame(replay.t - c.hit);
     flier.ragdoll.apply(f, time);
     a.x = (f[0] + f[3]) / 2; a.y = (f[1] + f[4]) / 2; a.z = (f[2] + f[5]) / 2; a.V = 0;
-    if (canopy.visible) { canopy.position.set(f[3] - rig.position.x, f[4] - rig.position.y, f[5] - rig.position.z); const k = smooth(0, 1.2, replay.t - c.hit); canopy.userData.update({ t: 9, time, swingX: a.sx, swingZ: a.sz, settle: k, drop: dropFor(f[3], f[4], f[5], P.crashH), yaw: P.crashH }); }
+    if (canopy.visible) { canopy.position.set(f[3] - rig.position.x, f[4] - rig.position.y, f[5] - rig.position.z); const k = smooth(0, 1.2, replay.t - c.hit); canopy.userData.update({ t: 9, time, swingX: a.sx + a.dive, swingZ: a.sz, settle: k, drop: dropFor(f[3], f[4], f[5], P.crashH), yaw: P.crashH }); }
     spray.release();
   } else if (applyPose(a) === true) spray.touch(FOOT.x, FOOT.y, FOOT.z, Math.sin(a.h) * Math.cos(a.g) * a.V, Math.cos(a.h) * Math.cos(a.g) * a.V, a.wd, dt * rate);
   else spray.release();
