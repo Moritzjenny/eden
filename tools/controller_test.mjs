@@ -56,10 +56,17 @@ device.buttons[7].value = 1;
 poll(485);
 assert.equal(pad.input.roll, 0);
 assert.equal(pad.input.brake, 1);
+// Small differences remain usable when flying on both brakes.
+device.buttons[6].value = .61;
+device.buttons[7].value = .64;
+poll(490);
+assert(pad.input.canopyRoll > .03 && pad.input.roll === 0);
+assert(Math.abs(pad.input.brake + pad.input.canopyRoll - (.64 - .06) / .94) < 1e-8);
 device.connected = false;
 assert.equal(poll(500), false);
 assert.equal(pad.input.brake, 0);
 assert.equal(disconnects, 1);
+assert.equal(pad.input.canopyRoll, 0);
 device.connected = true;
 device.buttons[9].pressed = true;
 poll(520);

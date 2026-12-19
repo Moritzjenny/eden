@@ -1,5 +1,6 @@
 import * as THREE from './vendor/three.module.min.js';
 import { SHOULDER_Y } from './flier.js';
+import { CELLS } from './chute.js';
 
 // Ram-air canopy: the seven-cell wing wingsuit and BASE pilots fly. Like the pilot it is 1.65 x life size.
 // Frame: origin where the risers leave the shoulders, y up along the lines, z ahead, x to the pilot's left.
@@ -21,7 +22,7 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const lerp = (a, b, t) => a + (b - a) * t;
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
-const CELLS = 7, SPAN = 11.6, CHORD = 4.9, THICK = 0.66, ARC = 9.6, H = 7.1, TRIM = 0.13;
+const SPAN = 11.6, CHORD = 4.9, THICK = 0.66, ARC = 9.6, H = 7.1, TRIM = 0.13;
 const NOSE = 0.36;                       // the lines meet under the front third of the wing
 const TOP0 = 0.03, BOT0 = 0.1;           // the nose is open between the lip of the top skin and the lip of the bottom skin
 const ROWS = [0.1, 0.33, 0.58, 0.82];    // A, B, C, D along the chord
@@ -215,7 +216,7 @@ export function createCanopy(cols) {
   ribs.frustumCulled = false; canopy.add(ribs);
 
   // ----- lines (suspension lines pale, brake lines in a signal colour, the bridle dark)
-  const MAXSEG = 80, lp = new Float32Array(MAXSEG * 6), lc = new Float32Array(MAXSEG * 6);
+  const MAXSEG = 104, lp = new Float32Array(MAXSEG * 6), lc = new Float32Array(MAXSEG * 6);
   const lineGeo = new THREE.BufferGeometry();
   lineGeo.setAttribute('position', new THREE.BufferAttribute(lp, 3)); lineGeo.setAttribute('color', new THREE.BufferAttribute(lc, 3));
   const lines = new THREE.LineSegments(lineGeo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: .74, depthWrite: false }));
@@ -228,6 +229,16 @@ export function createCanopy(cols) {
     lp[k] = a.x; lp[k + 1] = a.y; lp[k + 2] = a.z; lp[k + 3] = b.x; lp[k + 4] = b.y; lp[k + 5] = b.z;
     lc[k] = lc[k + 3] = c.r; lc[k + 1] = lc[k + 4] = c.g; lc[k + 2] = lc[k + 5] = c.b;
   };
+
+  // One intermediate point for a bowed lower line. Keep the upper cascade
+  // attached to the same skin coordinates even as the wing loses pressure.
+  const bend = V();
+  function line(a, b, colour, slack) {
+    bend.lerpVectors(a, b, 0.5);
+    bend.y -= 0.36 * slack;
+    bend.z -= slack;
+    seg(a, bend, colour); seg(bend, b, colour);
+  }
 
   // ----- risers: from each shoulder a front and a rear one, the lines start at their tops
   const webbing = new THREE.MeshStandardMaterial({ color: '#17181b', roughness: 0.85 });
@@ -275,46 +286,60 @@ export function createCanopy(cols) {
     const xs = u - 0.5, a2 = Math.abs(xs) * 2;
     c.u = u; c.xs = xs;
     c.cell = Math.abs(Math.sin(Math.PI * u * CELLS)); c.half = Math.pow(Math.abs(Math.sin(2 * Math.PI * u * CELLS)), 0.7);
-    c.taper = 1 - 0.19 * a2 * a2 * a2;
-    const t0 = 0.6 + 1.3 * Math.pow(a2, 1.5);                                  // the middle cells fill first, the end cells last
-    c.infl = lerp(smooth(t0, t0 + 0.6, S.t), 0.07, S.k) * (1 + S.breath * Math.sin(S.time * 2.6 + u * 9));
-    const R = ARC / (1 - 0.8 * S.k), a = xs * SPAN / R * S.spread;
-    const sa = Math.sin(a), ca = Math.cos(a), st = Math.sin(S.pitch), ct = Math.cos(S.pitch);
-    c.x = R * sa; c.y = S.H - R * (1 - ca);
-    c.nx = sa * ct; c.ny = ca * ct; c.nz = st;                                 // up out of the top skin
-    c.fx = -sa * st; c.fy = -ca * st; c.fz = ct;                               // along the chord, towards the nose
-    c.brake = lerp(S.brakeR, S.brakeL, smooth(-0.06, 0.06, xs)) * smooth(0.1, 0.45, a2);    // no brake lines on the middle cell
-    // Pressure rounds the end cells. A small travelling ripple follows
-    // the free edge, fading out as the brake line takes up the slack.
+    // Sample at cell centres and interpolate across ribs. Collapsing an
+    // end cell affects its span, arc, intake and line tension together.
+    const tip = a2 * a2, end = tip * tip;
+    c.taper = 1 - 0.12 * tip - 0.105 * end;
+    const ix = clamp(u * CELLS - 0.5, 0, CELLS - 1), i = Math.floor(ix);
+    const p = S.cells ? lerp(S.cells[i], S.cells[Math.min(i + 1, CELLS - 1)], ix - i)
+      : smooth(0, 0.6, S.t - 0.6 - 1.3 * Math.pow(a2, 1.5));
+    const deflate = S.k * (1 + 0.6 * (1 - S.k) * tip);
+    c.infl = lerp(p, 0.04, deflate) * (1 + S.breath * Math.sin(S.time * 2.6 + u * 9));
+    c.brake = lerp(S.brakeR, S.brakeL, smooth(-0.06, 0.06, xs)) * smooth(0.05, 0.5, a2) * (1 - 0.22 * end);
+    const curl = (1 - p) * tip * (1 - S.k);
+    const R = S.radius, a = xs * SPAN / R * S.spread;
+    const sa = Math.sin(a), ca = Math.cos(a);
+    // The loaded side twists at the outer ribs. Let the nose rise and
+    // the tail cup smoothly with brake travel, keeping the central span taut.
+    const pitch = S.pitch + 0.045 * tip - 0.11 * c.brake * (1 - S.k) + 0.26 * curl;
+    const st = Math.sin(pitch), ct = Math.cos(pitch);
+    c.x = R * sa * (1 - 0.24 * curl);
+    c.y = S.H - R * (1 - ca) - 1.13 * curl - 0.24 * c.brake * (1 - S.k);
+    c.nx = sa * ct; c.ny = ca * ct; c.nz = st;
+    c.fx = -sa * st; c.fy = -ca * st; c.fz = ct;
     const tension = c.infl * (1 - S.k) * (1 - S.st);
-    c.dz = -0.26 * tension * a2 * a2;
+    c.dz = -tension * (0.39 * tip + 0.24 * c.brake) - 0.44 * curl;
     c.ripple = tension * (1 - .85 * c.brake) * (.024 * Math.sin(9*S.time + 17*u)
-      + .012 * Math.sin(15*S.time - 25*u));
+      + .012 * Math.sin(15*S.time - 25*u)) / S.tension;
     if (S.sh > 0) {
       // just before the stall the flow comes off the top skin in gusts: the cells breathe and the tips flutter
       const fl = Math.sin(S.time * 21 + u * 15) * 0.5 + Math.sin(S.time * 33.7 + u * 31) * 0.5;
-      c.infl *= 1 - S.sh * (0.16 + 0.16 * fl) * (0.35 + 0.65 * a2);
-      c.dz = S.sh * fl * 0.14; c.y += S.sh * fl * 0.09 * (0.4 + a2);
+      if (!S.cells) c.infl *= 1 - S.sh * (0.16 + 0.16 * fl) * (0.35 + 0.65 * a2);
+      c.dz += S.sh * fl * 0.14; c.y += S.sh * fl * 0.09 * (0.4 + a2);
     }
     if (S.st > 0) {
       // full stall: no air comes in at the nose any more. The middle goes first, the end cells keep a little; the wing bends
       // into a horseshoe (tips forward, middle back), sags, and the slack cloth heaves
       const hv = Math.sin(S.time * 7.3 + u * 6) * 0.5 + Math.sin(S.time * 11.9 + u * 13) * 0.5;
-      c.infl *= 1 - S.st * (0.9 - 0.4 * a2);
+      if (!S.cells) c.infl *= 1 - S.st * (0.9 - 0.4 * a2);
       c.dz += S.st * ((a2 * a2 - 0.4) * 1.7 + hv * 0.25);
       c.y -= S.st * (0.3 + (1 - a2) * 0.7 + hv * 0.22);
     }
     return c;
   }
   const skinY = (c, xc, top) => {
-    const T = THICK * c.taper * (0.08 + 0.92 * c.infl), P = THICK * c.infl * pill(xc);
+    const T = THICK * c.taper * (0.08 + 0.92 * c.infl);
+    const P = THICK * c.infl * pill(xc) * (1.12 - 0.12 * S.tension);
     return top ? yTop(xc) * T + (c.cell * 0.07 + c.half * 0.145) * P : yBot(xc) * T + (c.cell * 0.075 - c.half * 0.13) * P;
   };
   // the point at chord position xc, y above the chord line
   function place(out, c, xc, y) {
-    const q = xc > 0.6 ? (xc - 0.6) / 0.4 : 0, q2 = q * q;
-    const z = (NOSE - xc) * CHORD * c.taper + c.brake * q2 * 0.3;
-    y += q2 * (c.ripple - c.brake * 1.05);                                                  // the brake lines pull the tail down
+    // Integrate an increasing bend angle over the aft 43% of the chord.
+    // Both skins shorten their forward projection as the tail curls down.
+    const q = Math.max(0, (xc - 0.57) / 0.43), bend = 1.23 * c.brake * q;
+    const arc = 0.43 * CHORD * c.taper * q, b2 = bend * bend;
+    const z = (NOSE - xc) * CHORD * c.taper + arc * b2 * (1/6 - b2/120) - y * bend;
+    y += q * q * c.ripple - arc * bend * (0.5 - b2/24);
     if (S.k > 0) y += S.k * 0.1 * (Math.sin(c.u * 37 + xc * 11) + Math.sin(c.u * 71 - xc * 23));     // lying on the ground: creased
     let px = c.x + c.nx * y + c.fx * z, py = c.y + c.ny * y + c.fy * z, pz = c.nz * y + c.fz * z + c.dz;
     if (S.unf < 1) {
@@ -332,6 +357,7 @@ export function createCanopy(cols) {
   const _v = V(), _a = V(), _b = V(), _c = V(), _d = V(), _k = V(), _g = V(), _m = V(), _top = V(), _pc = V(), _dir = V();
   const G = [[V(), V()], [V(), V()]], LK = [[V(), V()], [V(), V()]], RING = [V(), V()], UP = new THREE.Vector3(0, 1, 0);
   const _q = new THREE.Quaternion();
+  const brakeTabs = [0.14, 0.26, 0.38, 0.49];
   const put = (arr, k, v) => { arr[k * 3] = v.x; arr[k * 3 + 1] = v.y; arr[k * 3 + 2] = v.z; };
 
   // o: { t: seconds since the pull, time, brakeL, brakeR (0..1), front (0..1: the front risers pulled, the nose goes down),
@@ -341,13 +367,16 @@ export function createCanopy(cols) {
   canopy.userData.update = o => {
     const t = o.t, k = o.settle || 0, drop = o.drop ?? -1.9;
     S.t = t; S.time = o.time; S.k = k;
+    S.cells = o.cells;
+    S.tension = S.cells ? lerp(1, Math.sqrt(clamp(o.load ?? 1, 0.35, 2.8)), (1 - k) * smooth(1.5, 2.4, t)) : 1;
+    S.radius = ARC / (1 - 0.80 * k + (1 - k) * (0.22 * (S.tension - 1) + 0.12 * Math.abs(o.swingZ || 0)));
     const ext = t >= 0.42 ? 1 : 1 - Math.pow(1 - t / 0.42, 2);                 // the lines pay out
     S.H = lerp(1.3, H, ext); S.bs = lerp(0.4, 1, ext);
     S.unf = smooth(0.38, 0.95, t);
-    const down = smooth(1.0, 2.2, t);                                          // the slider comes down, the wing spreads
+    const down = S.cells ? smooth(1.16, 2.35, t) : smooth(1.0, 2.2, t);                                          // the slider comes down, the wing spreads
     S.st = (o.stall || 0) * (1 - k); S.sh = (o.shake || 0) * (1 - k) * (1 - S.st);
-    S.slider = 1 - down; S.spread = lerp(0.2, 1, down) * (1 - 0.42 * S.st);
-    const stow = (1 - smooth(2.4, 2.9, t)) * 0.45;                             // brakes set until the pilot has the toggles
+    S.slider = 1 - down; S.spread = lerp(0.2, 1, down) * (1 - 0.42 * S.st) * (1 - 0.13 * k);
+    const stow = (1 - (S.cells ? smooth(1.96, 2.4, t) : smooth(2.4, 2.9, t))) * 0.45;                             // brakes set until the pilot has the toggles
     S.brakeL = lerp(Math.max(o.brakeL || 0, stow), 0.25, k); S.brakeR = lerp(Math.max(o.brakeR || 0, stow), 0.25, k);
     S.flap = lerp(1 + 0.8 * S.st + 0.7 * S.sh, 0.12, k); S.breath = smooth(2.5, 3.2, t) * 0.03 * (1 - k);
     S.pitch = lerp(TRIM - 0.5 * S.st + 0.2 * (o.front || 0) + S.sh * 0.05 * Math.sin(o.time * 19), -drop, k);          // stalled, the nose points up; on the front risers it points down
@@ -407,7 +436,9 @@ export function createCanopy(cols) {
         const x0 = ROWS[b ? 0 : 2], x1 = ROWS[b ? 1 : 3], g = G[side][b];
         place(_a, C, x0, skinY(C, x0, false)); place(_b, C, x1, skinY(C, x1, false));
         _k.copy(_a).add(_b).multiplyScalar(0.5).lerp(g, 0.42);
-        seg(g, _k, LINE); seg(_k, _a, LINE); seg(_k, _b, LINE);
+        const slack = 0.36 * (1 - C.infl) * S.unf + 0.24 * S.st + 0.3 * k;
+        line(g, _k, LINE, slack);
+        seg(_k, _a, LINE); seg(_k, _b, LINE);
       }
     }
     // brake lines: toggle -> ring on the rear riser -> rear grommet -> fan to the trailing edge
@@ -416,11 +447,13 @@ export function createCanopy(cols) {
       const sx = a ? 1 : -1, g = G[a][0];
       RING[a].set(sx * (LINKX - 0.01), LINKY - 0.16, -LINKZ - 0.02);
       _m.set(0, 0, 0);
-      const us = [0.14, 0.26, 0.38, 0.49];
+      const us = brakeTabs;
       for (const du of us) { column(C2, 0.5 + sx * du); _m.add(place(_c, C2, 1, 0)); }
       _k.copy(_m).multiplyScalar(1 / us.length).lerp(g, 0.5);
       for (const du of us) { column(C2, 0.5 + sx * du); seg(_k, place(_c, C2, 1, 0), BRAKE); }
-      seg(g, _k, BRAKE); seg(RING[a], g, BRAKE);
+      const travel = a ? S.brakeL : S.brakeR;
+      line(g, _k, BRAKE, (1 - travel) * 0.19 / S.tension + 0.52 * S.st + 0.54 * k);
+      seg(RING[a], g, BRAKE);
       // the toggle in the hand (or stowed on the riser while the hands are not there yet)
       const tg = toggles[a];
       if (o.hands && t > 2.3 && k < 0.5) tg.position.copy(o.hands[a]).sub(canopy.position).applyQuaternion(inv);
@@ -437,7 +470,7 @@ export function createCanopy(cols) {
       lerp(3.6, 1.2 + Math.sin(S.time * 6.5) * .13 - 1.15 * slack, trail), lerp(0, -4.9, trail));
     if (S.st > 0) _pc.lerp(_d.set(Math.sin(S.time * 9) * 0.5, 4.5, -0.9), S.st);          // stalled: the air comes from below, it stands above the wing
     _pc.lerp(_d.set(0.4, 2.7, -0.6), k).add(_top);
-    seg(_top, _pc, BRIDLE);
+    line(_top, _pc, BRIDLE, 0.14 * slack);
     _dir.copy(_pc).sub(_top).normalize();
     pc.position.copy(_pc); pc.quaternion.setFromUnitVectors(UP, _dir); const size = lerp(1, .75, k);
     pc.scale.set(size - slack * .46, size - slack * .18, size - slack * (.49 + .06 * Math.sin(S.time * 10)));

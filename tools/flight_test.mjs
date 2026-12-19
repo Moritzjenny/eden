@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { freeStep, G } from '../aero.js';
 import { airAt, skies, stickAxis, keyAxis } from '../conditions.js';
-import { pull, inflateStep, openingMargin, OPEN_TIME, chuteStep, CHUTE, touchdown } from '../chute.js';
+import { pull, inflateStep, openingMargin, flareHeight, OPEN_TIME, chuteStep, CHUTE, touchdown } from '../chute.js';
 
 const flat = () => 0, calm = { x: 0, y: 0, z: 0 }, dt = 1 / 60;
 function suit(V = 60, gam = -0.4) {
@@ -52,6 +52,70 @@ assert(!slow.stall && slow.V > 46);
 function wing() {
   return { dynamic:true, V:CHUTE.V0, gam:CHUTE.G0, h:0, cb:0, cbv:0, brake:0, front:0, tog:0, bu:0, cst:0, cstT:0, sto:0, cs:0 };
 }
+// Centre-first opening, with delayed filling on the low side of a bank.
+const asymmetric = { ...suit(), bank: 0.7 };
+pull(asymmetric);
+while (asymmetric.canopyT < 1.45) inflateStep(asymmetric, dt);
+assert.equal(asymmetric.cells.length, 7);
+assert(asymmetric.cells[3] > 0.95 && asymmetric.cells[0] < asymmetric.cells[6]);
+while (asymmetric.canopyT < OPEN_TIME) inflateStep(asymmetric, dt);
+assert(asymmetric.cells.every(p => p > 0.9 && p <= 1));
+
+const sink = s => -s.V * Math.sin(s.gam);
+function hold(p, pitch, roll, seconds, hz = 60) {
+  for (let i = 0; i < Math.round(seconds * hz); i++) {
+    const kinetic = p.V ** 2 / 2;
+    chuteStep(p, pitch, roll, 1 / hz);
+    // A change of input can trade speed for height but can't add energy.
+    assert(p.V ** 2 / 2 - G * sink(p) / hz < kinetic);
+    assert(p.cells.every(x => x >= 0 && x <= 1));
+  }
+  return p;
+}
+const trim = hold(wing(), 0, 0, 12);
+assert(Math.abs(trim.V - CHUTE.V0) < 0.05 && Math.abs(sink(trim) - 4.2) < 0.05);
+const half = hold(wing(), 0.5, 0, 12), dive = hold(wing(), -1, 0, 12);
+assert(half.V < trim.V && sink(half) < sink(trim) && !half.cst);
+assert(dive.V > 16 && sink(dive) > 6);
+for (const hz of [30, 60, 120]) {
+  const flare = hold(wing(), 1, 0, 0.6, hz);
+  assert(Math.abs(sink(flare)) < 1 && flare.V < 11 && flare.surge < -0.1);
+  const deep = hold(wing(), 0.9, 0, 10, hz);
+  hold(deep, 1, 0, 4, hz);
+  assert(deep.cst === 1 && deep.pressure < 0.3 && sink(deep) > 8);
+  hold(deep, 0, 0, 0.8, hz);
+  assert(deep.cst === 2 && deep.cells[3] > deep.cells[0]);
+  hold(deep, 0, 0, 1.2, hz);
+  assert(!deep.cst && deep.surge > 0.5 && deep.V > trim.V);
+}
+const a = hold(wing(), 0.22, -0.55, 1.5), b = hold(wing(), 0.22, 0.55, 1.5);
+assert(Math.abs(a.h + b.h) < 1e-6 && Math.abs(a.cb + b.cb) < 1e-6);
+assert(Math.abs(a.left - 0.77) < 1e-5 && Math.abs(a.right - 0.22) < 1e-5);
+assert(a.cells[6] < a.cells[0] && a.cells[0] === b.cells[6]);
+hold(b, 0, -1, dt);
+assert(b.cb > 0 && b.right > b.left); // inertia through a reversal
+hold(b, 0, -1, 1);
+assert(b.cb < 0 && b.left > b.right);
+const gust = hold({ ...wing(), shear: 0.8 }, 0, 0, 2);
+assert(gust.cb > 0.04 && gust.cells[0] < gust.cells[6]);
+gust.shear = 0;
+assert(Math.abs(hold(gust, 0, 0, 3).cb) < 0.01);
+
+// The advisory includes slope and reaction time and must leave the live
+// pressure buffer untouched while simulating a full brake stroke.
+trim.pos = dive.pos = {x:0, y:10, z:0};
+const snapshot = structuredClone(trim), cue = flareHeight(trim, calm, flat);
+assert(cue > 2 && cue < 3 && flareHeight(dive, calm, flat) > cue);
+assert(flareHeight(trim, calm, (x,z) => 0.1 * z) > cue);
+assert.deepEqual(trim, snapshot);
+let clearance = cue;
+for (let i = 0; clearance > 0.4; i++) {
+  assert(i < 180);
+  chuteStep(trim, i >= 12 ? 1 : 0, 0, dt);
+  clearance -= sink(trim) * dt;
+}
+assert.equal(touchdown({x:0, y:-sink(trim), z:trim.V * Math.cos(trim.gam)}, 0, 0, 0), 2);
+
 const canopy = wing(), spiral = wing();
 for (let i = 0; i < 360; i++) {
   chuteStep(canopy, 1, 0, dt);

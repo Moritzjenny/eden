@@ -8,10 +8,10 @@ function stick(axis) {
   return Math.sign(axis) * t * (.55 + .45 * t);
 }
 export function controller() {
-  const input = { roll: 0, pitch: 0, fine: false, rear: false, brake: 0, lookX: 0, lookY: 0, orbitX: 0, orbitY: 0, zoom: 0, press: 0, move: 0 };
+  const input = { roll: 0, canopyRoll: 0, pitch: 0, fine: false, rear: false, brake: 0, lookX: 0, lookY: 0, orbitX: 0, orbitY: 0, zoom: 0, press: 0, move: 0 };
   let index = -1, held = 0, direction = 0, repeat = 0, blocked = false, unavailable = false;
   function clear() {
-    input.roll = input.pitch = input.brake = input.lookX = input.lookY = input.orbitX = input.orbitY = input.zoom = input.press = input.move = 0;
+    input.roll = input.canopyRoll = input.pitch = input.brake = input.lookX = input.lookY = input.orbitX = input.orbitY = input.zoom = input.press = input.move = 0;
     input.fine = input.rear = false;
     held = direction = 0;
   }
@@ -33,6 +33,9 @@ export function controller() {
     input.pitch = y;
     // Common travel brakes the wing, the difference steers it.
     input.brake = Math.max(0, (Math.min(lt, rt) - .06) / .94);
+    // Keep small differences between partly depressed triggers. Together
+    // with brake this reproduces both independent toggle positions.
+    input.canopyRoll = clamp(x + (Math.max(.06, rt) - Math.max(.06, lt)) / .94);
     // Live view uses the right stick exclusively. Photo mode can use either.
     input.lookX = rx; input.lookY = ry;
     input.orbitX = rx || x; input.orbitY = ry || y;
